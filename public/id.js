@@ -319,6 +319,27 @@ async function setPassword() {
   } finally { raw.fill(0); }
 }
 
+// Delete the identity, after proving it's the owner again with a passkey or the password (whichever the person picks,
+// if they have both). Resolves once it's deleted; cancelling rejects like a cancelled passkey.
+async function deleteIdentity(pw) {
+  const opts = await api('/api/identity/delete/options', { method: 'POST' });
+  const how = opts.passkeys.length && pw ? await choose('Confirm it’s you', 'To delete your identity, confirm it’s you with a passkey or your password.',
+    [['passkey', 'Use a passkey'], ['password', 'Use my password']]) : opts.passkeys.length ? 'passkey' : 'password';
+  if (how === 'passkey') {
+    const cred = await navigator.credentials.get({ publicKey: {
+      challenge: b64u.dec(opts.challenge), rpId: opts.rpId, userVerification: 'required', timeout: 120000,
+      allowCredentials: opts.passkeys.map(id => ({ type: 'public-key', id: b64u.dec(id) })),
+    } });
+    const r = cred.response;
+    return api('/api/identity/delete', { method: 'POST', body: { passkey: {
+      credentialId: b64u.enc(cred.rawId), clientDataJSON: b64u.enc(r.clientDataJSON),
+      authenticatorData: b64u.enc(r.authenticatorData), signature: b64u.enc(r.signature),
+    } } });
+  }
+  return askPassword('Confirm it’s you', 'Enter your password to delete your identity. This can’t be undone.', pw.username, async (password) =>
+    api('/api/identity/delete', { method: 'POST', body: { authKey: (await passwordKeys(password, pw.salt, pw.kdf)).authKey } }), 'Delete my identity');
+}
+
 // Send the signed-in browser back to the app with a token and that app's key, encrypted to the app page.
 async function handoff({ app, nonce, epk }) {
   const { token, origin } = await api('/api/authorize', { method: 'POST', body: { app, nonce } });
@@ -339,6 +360,10 @@ async function handoff({ app, nonce, epk }) {
 const app = document.getElementById('app');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const hostOf = (origin) => { try { return new URL(origin).host; } catch { return origin; } };
+// "a", "a and b", "a, b, and c"
+const listOf = (xs) => xs.length < 3 ? xs.join(' and ') : `${xs.slice(0, -1).join(', ')}, and ${xs.at(-1)}`;
+// Apps link here as /#delete to send people straight to "Delete your identity" (after signing in, if need be).
+const WANT_DELETE = location.hash === '#delete';
 
 // Shown up front when the browser says it can't do PRF, and after a passkey turns out not to (the browser can't tell
 // in advance when a password-manager extension or app takes over the passkey prompt).
@@ -424,12 +449,12 @@ const SLOW_KEYS_NOTE = `<div class="notice warn">This can take a while (up to a 
   page is generating the keys that secure your account. Keep this page open.</div>`;
 
 // Ask for an existing password; resolves with check(password). The read-only username helps password managers.
-function askPassword(title, message, name, check) {
+function askPassword(title, message, name, check, submitLabel = 'Continue') {
   return formSheet(title, message, `
     <input type="hidden" name="username" autocomplete="username" value="${esc(name)}">
     <label class="field">Password<input type="password" name="password" autocomplete="current-password" required></label>
     ${SLOW_KEYS_NOTE}`,
-    'Continue', (form) => check(form.password.value));
+    submitLabel, (form) => check(form.password.value));
 }
 
 // The username + new password fields, with "Generate one" (which shows the generated password so it can be saved).
@@ -543,7 +568,17 @@ async function viewManage(me, apps, notice = '') {
     ${pw ? '' : `<button class="btn ghost" data-act="setpw">Add a password</button>`}
     <div class="error" role="alert"></div>
     <button class="btn danger" data-act="logout">Sign out of 6j0.org</button>
-    <p class="note">Signing out here stops apps from signing you in automatically. Apps you're already signed in to stay signed in until you sign out of them.</p>`;
+    <p class="note">Signing out here stops apps from signing you in automatically. Apps you're already signed in to stay signed in until you sign out of them.</p>
+    <h2 id="delete">Delete your identity</h2>
+    <div class="notice warn"><b>Deleting your identity deletes all of your accounts on 6j0.org services</b>${Object.keys(apps).length
+      ? ` (${esc(listOf(Object.entries(apps).map(([name, origin]) => `${name} at ${hostOf(origin)}`)))})` : ''}, and
+      everything in them. Each app is told to erase your account right away. There's no recovery: your
+      ${pw ? (passkeys.length ? 'passkeys and password stop' : 'password stops') : 'passkeys stop'} working, and nobody, including the developers, can bring anything back.</div>
+    <div class="stack" id="deleteBox">
+      <p class="note">To confirm, you'll sign in again with ${passkeys.length && pw ? 'a passkey or your password' : pw ? 'your password' : 'a passkey'}.</p>
+      <div class="error" role="alert"></div>
+      <button class="btn danger" data-act="delete">Delete my identity</button>
+    </div>`;
   const err = app.querySelector('.error');
   const act = (fn, done) => async () => {
     err.textContent = '';
@@ -557,6 +592,20 @@ async function viewManage(me, apps, notice = '') {
   app.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => {
     if (confirm("Remove this passkey? You won't be able to sign in with it anymore.")) act(() => api(`/api/passkeys/${b.dataset.rm}`, { method: 'DELETE' }))();
   });
+  const delBox = app.querySelector('#deleteBox'), go = delBox.querySelector('[data-act=delete]');
+  go.onclick = async () => {
+    const dErr = delBox.querySelector('.error');
+    dErr.textContent = ''; go.disabled = true; go.textContent = 'Deleting…';
+    try {
+      await deleteIdentity(pw);
+      await clearRoot();
+      viewMessage('Identity deleted', 'Your identity is gone, and every 6j0.org app has been told to erase your account in it. If an app is down right now, it gets the message when it\'s back.');
+    } catch (e) {
+      if (e?.name !== 'NotAllowedError') showError(dErr, e);
+      go.disabled = false; go.textContent = 'Delete my identity';
+    }
+  };
+  if (WANT_DELETE && !viewManage.scrolled) { viewManage.scrolled = true; app.querySelector('#delete').scrollIntoView(); go.focus(); }
   app.querySelector('[data-act=logout]').onclick = async () => {
     try { await api('/api/logout', { method: 'POST' }); } catch {}
     await clearRoot();

@@ -39,7 +39,7 @@ Env vars:
 | Var | Default | |
 |---|---|---|
 | `PORT` | `4000` | |
-| `DB_PATH` | `./data.sqlite` | Identities, passkey public keys, password hashes, wrapped root secrets, sessions. |
+| `DB_PATH` | `./data.sqlite` | Identities, passkey public keys, password hashes, wrapped root secrets, sessions, and deletion notices not yet delivered. |
 | `SIGNING_KEY_PATH` | `signing-key.pem` next to `DB_PATH` | Ed25519 token signing key, generated on first start. |
 | `ORIGIN` | from `Host` | e.g. `https://id.6j0.org`. Required in production: passkeys are bound to it, and `https:` turns on `Secure` cookies. |
 | `RP_ID` | `ORIGIN` hostname | Leave it alone. Setting it to the parent domain defeats the point (see above). |
@@ -67,7 +67,27 @@ This is a prototype, so there are no database migrations.
    seen the `jti` before. `sub` is the identity's stable ID. Keep it server-side and give the account its own
    public ID, so people can't link accounts across apps.
 
-The bored repo is the reference implementation: `idtoken.js` (server) and `finishIdSignIn` in `public/secure.js`.
+5. Handle deleted identities: accept `POST /api/id/deleted` with JSON `{ token }`, without a session. Verify the
+   token the same way, except that it has no `nonce` and must carry `events: { "6j0/v1/identity-deleted": {} }`
+   (and a sign-in token must not have `events`, so neither can stand in for the other). Then erase the account
+   linked to `sub` and answer 2xx, also when there's no such account. See [Deleting an identity](#deleting-an-identity).
+
+The bored repo is the reference implementation: `idtoken.js` (server), `finishIdSignIn` in `public/secure.js`, and
+`/api/id/deleted` in `server.js`.
+
+## Deleting an identity
+
+At the bottom of the page, "Delete your identity" lists every app in `APPS` and says that deleting the identity
+deletes the person's accounts in all of them. To confirm, they sign in again with a passkey or their password: a
+session alone can't delete an identity. Apps can link to `/#delete` to go straight there, after sign-in if needed.
+
+`POST /api/identity/delete` takes a passkey assertion (against a challenge from `POST /api/identity/delete/options`)
+or the password's auth key, then deletes the identity, with its passkeys, password, and sessions, and queues a notice for
+each app in `deletion_notices`. The server then POSTs a signed token to each app's `/api/id/deleted` (see step 5
+above), right away and then every minute for whatever's due, backing off from a minute up to 12 hours between tries.
+A notice is removed when the app answers 2xx, or after 30 days, when the server logs the app and identity GUID so the
+app's operator can erase the account by hand. Until then, `deletion_notices` is the only place the GUID stays. Apps
+added to `APPS` later aren't told, since they never had the account, and an app taken out of `APPS` is skipped.
 
 ## Vendored code
 
@@ -93,7 +113,7 @@ for Argon2id, which WebCrypto doesn't have. Six unmodified files from the npm ta
 | App key: `HKDF(root, salt "6j0-id", info "6j0/v1/app/<name>")`. | `public/id.js` |
 | Password fallback: the page runs `Argon2id(password, random salt, m=64 MiB, t=3, p=1)` and splits it with HKDF into an auth key (sent to sign in; the server stores `scrypt(auth key)`) and a key that wraps the root secret like a passkey's (never leaves the browser). The password itself is never sent. The cost is stored per password, and the server rejects anything below the current one. Anyone with the database can still guess weak passwords offline, so the page requires 12+ characters, rejects obvious ones, and offers a generated one. | `public/id.js`, `server.js` |
 | Unknown usernames get a stable fake salt from `/api/password/prelogin`, and the same "Wrong username or password" (after the same scrypt work) as wrong passwords, so usernames can't be probed that way. Registration does say when a username is taken. | `server.js` |
-| Tokens: EdDSA JWT, 2-minute lifetime, `{iss, sub, aud, nonce, iat, exp, jti}`. | `tokens.js` |
+| Tokens: EdDSA JWT, 2-minute lifetime, `{iss, sub, aud, nonce, iat, exp, jti}`. Deletion notices are the same without `nonce`, plus `events: {"6j0/v1/identity-deleted": {}}`. | `tokens.js`, `server.js` |
 | Passkey verification (`node:crypto` only). | `webauthn.js` (shared with bored) |
 
 ## TODO
@@ -101,9 +121,9 @@ for Argon2id, which WebCrypto doesn't have. Six unmodified files from the npm ta
 - [ ] **P0: Rate limiting** on passkey identity creation and sign-in. Password routes have basic in-memory limits
   (per IP, and 10 sign-in attempts per username per 15 minutes); behind a proxy, set `TRUST_PROXY=1`. A per-username
   limit also lets anyone lock a username out for 15 minutes.
-- [ ] **P1: A signed-in session can add a passkey or a password** without re-proving it's the owner. It can't decrypt
-  anything (that needs the root secret), but it gains a lasting way in. Consider requiring a fresh passkey or
-  password check. Changing a password already requires the current one.
+- [ ] **P1: A signed-in session can add a passkey or a password** without re-proving it's the owner to the server.
+  It can't decrypt anything (that needs the root secret), but it gains a lasting way in. Consider requiring a fresh
+  passkey or password check. Changing a password and deleting the identity already require one.
 - [ ] **P2: Password KDF cost.** Argon2id in plain JS is about 5× slower than native, so attackers guessing offline
   have that much of an edge. Revisit `KDF` (both `server.js` and `public/id.js`) as devices get faster; to upgrade
   existing passwords, re-wrap with the new cost after a successful sign-in.
@@ -116,6 +136,5 @@ for Argon2id, which WebCrypto doesn't have. Six unmodified files from the npm ta
 - [ ] **P1: Signing out here doesn't sign you out of apps** that already have their own session.
 - [ ] **P2: Passkey challenges live in process memory,** so run one replica.
 - [ ] **P2: Removing a passkey doesn't rotate the root secret** (rotating it would change every app key).
-- [ ] **P2: No identity deletion.**
 - [ ] **P2: Recheck PRF support in password managers** (Bitwarden, KeePassXC). As of 2026-11-15 no free,
   open-source one ships it; details in the bored repo's `TODO.md`. Update `PRF_ADVICE` when that changes.

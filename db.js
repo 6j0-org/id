@@ -50,6 +50,19 @@ CREATE TABLE IF NOT EXISTS meta (
   value TEXT NOT NULL
 );
 
+-- Apps still to be told that an identity was deleted ("Deleting an identity" in server.js): one row per app, removed
+-- once the app confirms, or after 30 days of trying. Until then, this is the only place a deleted identity's GUID
+-- stays. iss is this server's origin at the time, for the signed notice.
+CREATE TABLE IF NOT EXISTS deletion_notices (
+  id         INTEGER PRIMARY KEY,
+  app        TEXT NOT NULL,
+  sub        TEXT NOT NULL,
+  iss        TEXT NOT NULL,
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  next_at    INTEGER NOT NULL,                       -- ms since the epoch
+  created_at INTEGER NOT NULL                        -- ms since the epoch
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   token      TEXT PRIMARY KEY,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

@@ -320,6 +320,80 @@ route('POST', '/api/authorize', async ({ req, user, body, res }) => {
   send(res, 200, { token, origin: APPS[app] });
 });
 
+// ---------- deleting an identity ----------
+// Deleting an identity deletes it here (its passkeys, password, and sessions go with it) and then tells every app in
+// APPS, so each one erases its account for this identity: a POST of { token } to <app origin>/api/id/deleted, where
+// token is signed like a sign-in token ({ iss, sub, aud, iat, exp, jti }) but has no nonce and carries
+// events: { "6j0/v1/identity-deleted": {} }, so neither kind can stand in for the other. The app answers 2xx once it
+// has erased the account (or never had one). Notices are kept in deletion_notices and retried with backoff (a minute,
+// doubling, at most 12 hours apart) for 30 days, then dropped with a log line naming the app and identity, so its
+// operator can erase it by hand. Apps added to APPS later never hear about it; they never had the account.
+const DELETED_EVENT = '6j0/v1/identity-deleted';
+const NOTICE_GIVE_UP_MS = 30 * 24 * 3600 * 1000, NOTICE_MAX_DELAY_MS = 12 * 3600 * 1000;
+
+// Deleting needs a fresh check that it's the owner, not just a session: a passkey assertion against a challenge from
+// /api/identity/delete/options ({ passkey: { credentialId, clientDataJSON, authenticatorData, signature } }), or the
+// password's auth key ({ authKey }, derived in the browser as for sign-in).
+route('POST', '/api/identity/delete/options', async ({ req, user, res }) => {
+  send(res, 200, { challenge: newChallenge('delete', { userId: user.id }), rpId: rpIdOf(req),
+    passkeys: q('SELECT credential_id FROM passkeys WHERE user_id = ?').all(user.id).map(p => p.credential_id) });
+});
+
+route('POST', '/api/identity/delete', async ({ req, user, body, res }) => {
+  if (body.passkey) {
+    const pk = q('SELECT * FROM passkeys WHERE credential_id = ? AND user_id = ?').get(String(body.passkey.credentialId || ''), user.id);
+    if (!pk) throw new HttpError(403, "That passkey isn't one of this identity's.");
+    const { data } = verifyAssertion(body.passkey, pk, webauthnCtx(req, 'delete'));
+    if (data.userId !== user.id) throw new HttpError(403, 'Passkey request was for a different identity');
+  } else if (body.authKey) {
+    const pw = q('SELECT * FROM passwords WHERE user_id = ?').get(user.id);
+    if (!pw) throw new HttpError(400, "This identity has no password. Confirm with a passkey.");
+    limit(`login-user:${pw.username}`, 10);
+    if (!await checkAuthKey(bytes64(body.authKey, 'auth key', 32), pw.auth_hash)) throw new HttpError(403, 'That password is wrong.');
+  } else throw new HttpError(400, 'Confirm with a passkey or your password.');
+  const now = Date.now(), iss = originOf(req);
+  tx(() => {
+    const add = q('INSERT INTO deletion_notices (app, sub, iss, next_at, created_at) VALUES (?, ?, ?, ?, ?)');
+    for (const app of Object.keys(APPS)) add.run(app, user.guid, iss, now, now);
+    q('DELETE FROM users WHERE id = ?').run(user.id);
+  });
+  sendNotices().catch(e => console.error('deletion notices', e));
+  send(res, 200, { ok: true }, { 'Set-Cookie': `sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag()}` });
+});
+
+let sendingNotices = false;
+async function sendNotices() {
+  if (sendingNotices) return;
+  sendingNotices = true;
+  try {
+    for (const n of q('SELECT * FROM deletion_notices WHERE next_at <= ? ORDER BY id LIMIT 100').all(Date.now())) {
+      const origin = APPS[n.app];
+      let ok = !origin; // an app taken out of APPS can't be told
+      if (origin) {
+        try {
+          const token = signToken({ iss: n.iss, sub: n.sub, aud: n.app, events: { [DELETED_EVENT]: {} } });
+          const r = await fetch(`${origin}/api/id/deleted`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
+            redirect: 'error', signal: AbortSignal.timeout(10000),
+          });
+          ok = r.ok;
+          if (!ok) console.warn(`Deletion notice ${n.id} to ${n.app}: HTTP ${r.status}`);
+        } catch (e) { console.warn(`Deletion notice ${n.id} to ${n.app}: ${e.message}`); }
+      }
+      if (ok) q('DELETE FROM deletion_notices WHERE id = ?').run(n.id);
+      else if (Date.now() - n.created_at > NOTICE_GIVE_UP_MS) {
+        q('DELETE FROM deletion_notices WHERE id = ?').run(n.id);
+        console.error(`Gave up telling ${n.app} that identity ${n.sub} was deleted. Erase its account there by hand.`);
+      } else {
+        q('UPDATE deletion_notices SET attempts = attempts + 1, next_at = ? WHERE id = ?')
+          .run(Date.now() + Math.min(60_000 * 2 ** n.attempts, NOTICE_MAX_DELAY_MS), n.id);
+      }
+    }
+  } finally { sendingNotices = false; }
+}
+setInterval(() => sendNotices().catch(e => console.error('deletion notices', e)), 60_000).unref();
+sendNotices().catch(e => console.error('deletion notices', e));
+
 route('GET', '/.well-known/jwks.json', async ({ res }) => {
   res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300', 'Access-Control-Allow-Origin': '*' });
   res.end(JSON.stringify(jwks));
