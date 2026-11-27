@@ -10,6 +10,16 @@ to the app with:
 - that **app's own encryption key**, encrypted to a one-time key the app's page made, in the URL fragment (browsers
   don't send the fragment to any server).
 
+**Passkeys are turned off in the page for now** (`PASSKEYS_ENABLED` in `public/id.js`), because PRF doesn't work
+reliably yet: people sign in and create identities with a username and password only. Existing passkeys still show on
+the manage page, where they can be removed or used to confirm it's you, and the server's passkey routes are unchanged.
+
+Usernames can't contain personal info: email addresses (including spelled-out ones like `me-at-gmail-dot-com`),
+phone numbers, handles, card, bank, or Social Security numbers, or street addresses, as found by
+[eat-the-pii](#eat-the-pii) in `public/pii.js`. The page pops up a warning saying what it found as soon as one is
+typed or autofilled, and the server rejects them. This applies only when a username is chosen or changed, never at
+sign-in, so usernames picked before the rule (or before eat-the-pii learns a new pattern) keep working.
+
 Identities are a random GUID plus one or more passkeys and/or one username + password. No name or email. The
 password is a fallback for passkey managers that can't do PRF (see below); usernames are private, used only to sign
 in, and never given to apps.
@@ -23,8 +33,7 @@ each app nothing but its own key. A bug in one app exposes that app, not the oth
 
 ## Run
 
-Needs Node ≥ 24 (uses the built-in `node:sqlite`). No npm dependencies; the one piece of browser code from elsewhere
-is vendored (see below).
+Needs Node ≥ 24 (uses the built-in `node:sqlite`). Run `npm ci` first. See [Third-party code](#third-party-code).
 
 ```sh
 APPS=bored=http://127.0.0.1:3000 npm start   # http://localhost:4000
@@ -89,20 +98,34 @@ A notice is removed when the app answers 2xx, or after 30 days, when the server 
 app's operator can erase the account by hand. Until then, `deletion_notices` is the only place the GUID stays. Apps
 added to `APPS` later aren't told, since they never had the account, and an app taken out of `APPS` is skipped.
 
-## Vendored code
+## Third-party code
 
-The page loads no third-party code except **[@noble/hashes](https://github.com/paulmillr/noble-hashes) 2.4.0** (MIT),
-for Argon2id, which WebCrypto doesn't have. Six unmodified files from the npm tarball live in
-`public/vendor/noble-hashes-2.4.0/` (`argon2.js` and what it imports), served from this origin, so the CSP stays
-`script-src 'self'` with no `wasm-unsafe-eval`.
+The page loads no third-party code except the libraries below, all served from this origin. They're npm
+dependencies pinned exactly in `package.json`, and `package-lock.json` holds their integrity hashes. The Docker build
+installs them with `npm ci`, and `server.js` serves the files the page needs from `node_modules` under `/lib/`. The
+CSP allows `script-src 'self'` plus the one inline script, the import map in `public/index.html`, by its hash, which
+`server.js` works out from the file at startup.
 
-- Tarball integrity: `sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA==`
+### eat-the-pii
+
+**[@devopscoop/eat-the-pii](https://gitlab.com/devopscoop/eat-the-pii)** (MIT), for personal info in usernames
+(`public/pii.js`, shared by the page and the server). It isn't on the npm registry, so `package.json` points at its
+git repository by tag. It needs **[libphonenumber-js](https://www.npmjs.com/package/libphonenumber-js)** (MIT) for
+phone numbers: the page gets that package's one-file bundle (`/lib/libphonenumber-min.js`) through the small
+wrapper `public/libphonenumber.js`, and the import map points both package names at those files.
+
+### @noble/hashes
+
+**[@noble/hashes](https://github.com/paulmillr/noble-hashes) 2.4.0** (MIT, npm dependency), for Argon2id, which
+WebCrypto doesn't have. `server.js` serves six of its files (`argon2.js` and what it imports) from `node_modules` at
+`/lib/noble-hashes/`, so the page needs no `wasm-unsafe-eval`.
+
+- Integrity in `package-lock.json`: `sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA==`
   (matches the npm registry).
-- noble's Cure53 audit (2022) did **not** cover Argon2. Before vendoring, its output was checked against Node's
+- noble's Cure53 audit (2022) did **not** cover Argon2. Before adopting it, its output was checked against Node's
   built-in (OpenSSL) `crypto.argon2Sync` for several passwords and costs, including the one used here.
-- To update: download the new tarball, check its integrity against the registry, diff the six files against the
-  current copies, re-run that comparison, copy them into a new versioned folder, and update the import in
-  `public/id.js` and `NOBLE` in `server.js`.
+- To update: bump the pinned version, diff the six files against the old version, re-run that comparison, and check
+  that `NOBLE_FILES` in `server.js` still lists everything `argon2.js` imports.
 
 ## How it works
 

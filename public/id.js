@@ -9,11 +9,12 @@
 //   it sends to sign in (the server stores only scrypt(auth key)), and a key-encryption key that wraps the root
 //   secret like a passkey's does and never leaves the browser. The password itself is never sent. Anyone with the
 //   database can still guess passwords offline, so new passwords must be long (or generated).
-//   WebCrypto has no Argon2, so it comes from a pinned, vendored copy of @noble/hashes (public/vendor/): the only
-//   third-party code this page loads. Its Argon2 isn't covered by noble's audit; it was checked against Node's
-//   OpenSSL Argon2id before vendoring.
+//   WebCrypto has no Argon2, so it comes from @noble/hashes (npm, pinned; the server serves it from node_modules
+//   at /lib/noble-hashes/). Its Argon2 isn't covered by noble's audit; it was checked against Node's OpenSSL
+//   Argon2id before adopting it.
 
-import { argon2idAsync } from './vendor/noble-hashes-2.4.0/argon2.js';
+import { argon2idAsync } from '/lib/noble-hashes/argon2.js';
+import { usernamePii } from './pii.js';
 // - After sign-in the root secret is kept in IndexedDB as a non-extractable HKDF key, so later visits from apps sign
 //   in without another passkey prompt. Signing out here deletes it.
 // - App key = HKDF(root, salt "6j0-id", info "6j0/v1/app/<app>"), 32 bytes. Every app gets a different key, and no
@@ -28,6 +29,14 @@ import { argon2idAsync } from './vendor/noble-hashes-2.4.0/argon2.js';
 // The app's server verifies the token against /.well-known/jwks.json; only the app's page can decrypt the key.
 
 const subtle = crypto.subtle;
+
+// Passkey sign-in, sign-up, and adding passkeys are hidden until PRF works reliably across passkey managers. Existing
+// passkeys still show (and can be removed, or used to confirm it's you) on the manage page. Flip this to bring them back.
+const PASSKEYS_ENABLED = false;
+
+// Usernames can't contain personal info (emails, phone numbers, and so on): 6j0.org doesn't want to know it.
+// usernamePii (./pii.js, shared with the server) says what it found, or returns '' if nothing. Same as server.js.
+const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/i;
 const te = new TextEncoder();
 
 class PrfUnsupportedError extends Error {
@@ -459,26 +468,44 @@ function askPassword(title, message, name, check, submitLabel = 'Continue') {
 
 // The username + new password fields, with "Generate one" (which shows the generated password so it can be saved).
 const newPasswordFields = (name = '') => `
-  <label class="field">Username <span class="hint">Private: only used to sign in, never shown to anyone.</span>
+  <label class="field">Username <span class="hint">Private: only used to sign in, never shown to anyone. No email address, phone number, or other personal info.</span>
     <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32"
       pattern="[A-Za-z0-9][A-Za-z0-9._\\-]{2,31}" value="${esc(name)}"></label>
   <label class="field">Password <span class="hint">At least 12 characters. A long phrase is easier to remember.</span>
     <input type="password" name="password" autocomplete="new-password" required minlength="12" maxlength="256"></label>
   <button type="button" class="btn ghost small" data-act="generate">Generate one</button>
   <label class="field">Confirm password<input type="password" name="confirm" autocomplete="new-password" required></label>
-  <p class="note">Save it in a password manager. There's no email, so <b>nobody can reset a forgotten password</b>:
-    add a passkey later as a backup.</p>`;
+  <p class="note">Save it in a password manager. There's no email, so <b>nobody can reset a forgotten password</b>.</p>`;
 
-// Ask for a username + new password; checks them, then resolves with submit(name, password).
+// Pop up a warning, saying what it found, as soon as someone types (or autofills) personal info into a username,
+// and block submitting it. `skip(value)` true means don't check: an unchanged username, or (at sign-in) one that
+// could belong to someone, since usernames picked before this rule still work.
+function wireNoPii(input, skip = () => false) {
+  let was = '';
+  input.addEventListener('input', () => {
+    const problem = skip(input.value) ? '' : usernamePii(input.value);
+    input.setCustomValidity(problem);
+    if (problem && !was) input.reportValidity();
+    was = problem;
+  });
+}
+
+// Ask for a username + new password; checks them, then resolves with submit(name, password). `name` is the current
+// username, if any, which may stay as it is.
 function askNewPassword(title, message, name, submit) {
+  const unchanged = (v) => Boolean(name) && v.trim().toLowerCase() === name;
   const done = formSheet(title, message, newPasswordFields(name) + SLOW_KEYS_NOTE, 'Save', async (form) => {
     const user = form.username.value.trim().toLowerCase(), password = form.password.value;
+    const pii = unchanged(user) ? '' : usernamePii(user);
+    if (pii) throw new Error(pii);
     const problem = passwordProblem(password, user);
     if (problem) throw new Error(problem);
     if (password !== form.confirm.value) throw new Error("The passwords don't match.");
     return submit(user, password);
   });
-  wireGenerate(document.body.lastElementChild.querySelector('form'));
+  const form = document.body.lastElementChild.querySelector('form');
+  wireGenerate(form);
+  wireNoPii(form.username, unchanged);
   return done;
 }
 
@@ -502,9 +529,7 @@ function readRequest(apps) {
 
 function viewSignIn(request, support) {
   const to = request && !request.error ? ` to continue to <b>${esc(hostOf(request.origin))}</b>` : '';
-  app.innerHTML = `
-    <h1>6j0.org</h1>
-    <p class="lead">One anonymous identity for every 6j0.org app. Sign in${to}.</p>
+  const passkeys = PASSKEYS_ENABLED ? `
     <button class="btn" data-act="signin">Sign in with passkey</button>
     <button class="btn ghost" data-act="create" ${support === false ? 'disabled' : ''}>Create an identity with a passkey</button>
     <div class="error" role="alert" id="passkeyErr"></div>
@@ -513,23 +538,36 @@ function viewSignIn(request, support) {
       encryption key, and no app can read another's data.<br><br>
       Your passkey or password <b>is</b> your identity, and nobody can reset it. After signing in, add a second way
       in (another passkey, or a password), so losing one doesn't lose everything.`}</div>
-    <h2>Or use a username and password</h2>
+    <h2>Or use a username and password</h2>` : `
+    <div class="notice">
+      <b>No names or email.</b> Your identity is a random ID with a username and password. Apps never see your
+      username, each app gets its own encryption key, and no app can read another's data.<br><br>
+      Your password <b>is</b> your identity, and nobody can reset it. Save it in a password manager.</div>`;
+  const pwPrimary = !PASSKEYS_ENABLED || support === false;
+  app.innerHTML = `
+    <h1>6j0.org</h1>
+    <p class="lead">One anonymous identity for every 6j0.org app. Sign in${to}.</p>
+    ${passkeys}
     <form class="stack" id="pwSignIn">
       <label class="field">Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
       <label class="field">Password<input type="password" name="password" autocomplete="current-password" required></label>
       <div class="error" role="alert" id="pwErr"></div>
       ${SLOW_KEYS_NOTE}
-      <button class="btn ${support === false ? '' : 'ghost'}">Sign in with password</button>
+      <button class="btn ${pwPrimary ? '' : 'ghost'}">Sign in with password</button>
     </form>
     <button class="btn ghost" data-act="pwcreate">Create an identity with a password</button>`;
   const passkeyErr = app.querySelector('#passkeyErr'), pwErr = app.querySelector('#pwErr');
   const run = (err, fn) => async () => {
-    passkeyErr.textContent = ''; pwErr.textContent = '';
+    if (passkeyErr) passkeyErr.textContent = '';
+    pwErr.textContent = '';
     try { await fn(); await afterSignIn(request); } catch (e) { if (e?.name !== 'NotAllowedError' || err === passkeyErr) showError(err, e); }
   };
-  app.querySelector('[data-act=signin]').onclick = run(passkeyErr, signIn);
-  app.querySelector('[data-act=create]').onclick = run(passkeyErr, createIdentity);
+  if (PASSKEYS_ENABLED) {
+    app.querySelector('[data-act=signin]').onclick = run(passkeyErr, signIn);
+    app.querySelector('[data-act=create]').onclick = run(passkeyErr, createIdentity);
+  }
   const form = app.querySelector('#pwSignIn'), go = form.querySelector('button');
+  wireNoPii(form.username, (v) => USERNAME_RE.test(v.trim()));
   form.onsubmit = (e) => {
     e.preventDefault();
     go.disabled = true; go.textContent = 'Signing in…';
@@ -552,7 +590,9 @@ async function viewManage(me, apps, notice = '') {
     <div class="list">${Object.entries(apps).map(([name, origin]) =>
       `<a class="row" href="${esc(origin)}/">${esc(name)}<span class="sub">${esc(hostOf(origin))}</span></a>`).join('') || '<p class="note">No apps are configured.</p>'}</div>
     <h2>Ways to sign in</h2>
-    <div class="notice ${ways < 2 ? 'warn' : ''}">${ways < 2
+    <div class="notice ${ways < 2 ? 'warn' : ''}">${ways < 2 && pw && !PASSKEYS_ENABLED
+      ? `<b>Nobody can reset your password.</b> If you forget it, your identity and every app's encrypted data are gone for good. Keep it in a password manager.`
+      : ways < 2
       ? `<b>You only have one way to sign in.</b> If you lose ${pw ? 'or forget your password' : 'your passkey'}, your identity and every app's encrypted data are gone for good. Add a ${pw ? 'passkey (on your phone or a security key)' : 'second passkey or a password'} as a backup.`
       : `You have ${ways} ways to sign in, so losing one won't lock you out.`}</div>
     <div class="list">
@@ -564,7 +604,7 @@ async function viewManage(me, apps, notice = '') {
         <span class="sub">added ${fmt(p.created_at)} · last used ${fmt(p.last_used_at)}</span>
         ${ways > 1 ? `<button class="btn danger small" data-rm="${p.id}" aria-label="Remove passkey ${i + 1}">Remove</button>` : ''}</div>`).join('')}
     </div>
-    <button class="btn ghost" data-act="add">${passkeys.length ? 'Add another passkey' : 'Add a passkey'}</button>
+    ${PASSKEYS_ENABLED ? `<button class="btn ghost" data-act="add">${passkeys.length ? 'Add another passkey' : 'Add a passkey'}</button>` : ''}
     ${pw ? '' : `<button class="btn ghost" data-act="setpw">Add a password</button>`}
     <div class="error" role="alert"></div>
     <button class="btn danger" data-act="logout">Sign out of 6j0.org</button>
@@ -584,7 +624,7 @@ async function viewManage(me, apps, notice = '') {
     err.textContent = '';
     try { await fn(); await viewManage(me, apps, done); } catch (e) { if (e?.name !== 'NotAllowedError' || !e.message.startsWith('Cancelled')) showError(err, e); }
   };
-  app.querySelector('[data-act=add]').onclick = act(addPasskey, 'Passkey added. You now have a backup.');
+  app.querySelector('[data-act=add]')?.addEventListener('click', act(addPasskey, 'Passkey added. You now have a backup.'));
   app.querySelectorAll('[data-act=setpw]').forEach(b => b.onclick = act(setPassword, pw ? 'Password changed.' : 'Password added. You now have a backup.'));
   app.querySelector('[data-act=rmpw]')?.addEventListener('click', () => {
     if (confirm("Remove your password? You won't be able to sign in with it anymore.")) act(() => api('/api/password', { method: 'DELETE' }))();

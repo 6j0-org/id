@@ -1,10 +1,12 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { createHmac, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createHash, createHmac, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { newChallenge, verifyRegistration, verifyAssertion, WebAuthnError } from './webauthn.js';
 import { db } from './db.js';
 import { jwks, signToken } from './tokens.js';
+import { usernamePii } from './public/pii.js';
 
 const PORT = Number(process.env.PORT || 4000);
 // Passkeys are bound to this origin and RP ID. Set ORIGIN (e.g. https://id.6j0.org) in production.
@@ -86,11 +88,18 @@ const SCRYPT = { N: 16384, r: 8, p: 1 };
 // Stored per password, so it can be raised later without breaking existing ones. Keep in sync with public/id.js.
 const KDF = { alg: 'argon2id', m: 65536, t: 3, p: 1 }; // m in KiB: 64 MiB
 const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/;
-
 function username(v) {
   const u = String(v ?? '').trim().toLowerCase();
-  if (!USERNAME_RE.test(u)) throw new HttpError(400, 'Usernames are 3–32 letters, numbers, dots, dashes or underscores, starting with a letter or number.');
+  // An invalid username with personal info in it (most often an email address) gets the reason why: it can't
+  // belong to anyone, so saying so reveals nothing.
+  if (!USERNAME_RE.test(u)) throw new HttpError(400, usernamePii(u) || 'Usernames are 3–32 letters, numbers, dots, dashes or underscores, starting with a letter or number.');
   return u;
+}
+// No personal info in new or changed usernames (public/pii.js). Only checked when a username is chosen, never at
+// sign-in, so usernames picked before this rule (or before eat-the-pii learned a new pattern) still work.
+function noPii(name) {
+  const problem = usernamePii(name);
+  if (problem) throw new HttpError(400, problem);
 }
 function bytes64(v, field, length) {
   if (typeof v !== 'string' || !/^[A-Za-z0-9_-]+$/.test(v) || Buffer.from(v, 'base64url').length !== length) throw new HttpError(400, `Bad ${field}`);
@@ -222,6 +231,7 @@ route('POST', '/api/passkey/add/verify', async ({ req, user, body, res }) => {
 route('POST', '/api/password/register', async ({ req, body, res }) => {
   limit(`register:${clientIp(req)}`, 20);
   const f = passwordFields(body);
+  noPii(f.username);
   if (taken(f.username)) throw new HttpError(409, 'That username is taken. Try another one.');
   const authHash = await hashAuthKey(f.authKey);
   const userId = tx(() => {
@@ -271,6 +281,7 @@ route('PUT', '/api/password', async ({ req, user, body, res }) => {
     limit(`login-user:${current.username}`, 10);
     if (!await checkAuthKey(bytes64(body.currentAuthKey, 'current auth key', 32), current.auth_hash)) throw new HttpError(403, 'Your current password is wrong.');
   }
+  if (f.username !== current?.username) noPii(f.username);
   if (taken(f.username, user.id)) throw new HttpError(409, 'That username is taken. Try another one.');
   const authHash = await hashAuthKey(f.authKey);
   q(`INSERT INTO passwords (user_id, username, salt, kdf, auth_hash, wrapped_root) VALUES (?, ?, ?, ?, ?, ?)
@@ -405,15 +416,24 @@ route('GET', '/healthz', async ({ res }) => send(res, 200, { ok: true }), { auth
 
 const STATIC = {
   '/': 'index.html', '/index.html': 'index.html', '/authorize': 'index.html', '/id.js': 'id.js', '/style.css': 'style.css',
+  '/pii.js': 'pii.js', '/libphonenumber.js': 'libphonenumber.js',
 };
-// Vendored @noble/hashes (Argon2id for the password fallback). Pinned; see README "Vendored code".
-const NOBLE = 'vendor/noble-hashes-2.4.0';
-for (const f of ['argon2.js', 'blake2.js', '_blake.js', '_md.js', '_u64.js', 'utils.js']) STATIC[`/${NOBLE}/${f}`] = `${NOBLE}/${f}`;
+// Files from npm packages (pinned in package.json; see README "Third-party code") are absolute file: URLs.
+// @noble/hashes: Argon2id for passwords. The page imports argon2.js, which imports the rest by relative path.
+const NOBLE_FILES = ['argon2.js', 'blake2.js', '_blake.js', '_md.js', '_u64.js', 'utils.js'];
+const NOBLE_DIR = new URL('.', import.meta.resolve('@noble/hashes/argon2.js'));
+for (const f of NOBLE_FILES) STATIC[`/lib/noble-hashes/${f}`] = new URL(f, NOBLE_DIR);
+// @devopscoop/eat-the-pii: personal info in usernames (public/pii.js). One file, plus libphonenumber-js's one-file
+// bundle, which public/libphonenumber.js wraps for it.
+STATIC['/lib/eat-the-pii.js'] = new URL(import.meta.resolve('@devopscoop/eat-the-pii'));
+STATIC['/lib/libphonenumber-min.js'] = new URL('bundle/libphonenumber-min.js', import.meta.resolve('libphonenumber-js/package.json'));
 const MIME = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8' };
 
-// This page holds every identity's root secret while it's open: same-origin scripts only, no framing.
-const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
-  "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+// This page holds every identity's root secret while it's open: same-origin scripts only, no framing. The one
+// inline script, the import map in index.html, is allowed by its hash, worked out from the file itself.
+const IMPORT_MAP = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8').match(/<script type="importmap">([\s\S]*?)<\/script>/)[1];
+const CSP = `default-src 'self'; script-src 'self' 'sha256-${createHash('sha256').update(IMPORT_MAP).digest('base64')}'; ` +
+  "style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -421,11 +441,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && STATIC[url.pathname]) {
       const file = STATIC[url.pathname];
       res.writeHead(200, {
-        'Content-Type': MIME[file.split('.').pop()], 'Cache-Control': 'no-cache',
+        'Content-Type': MIME[String(file).split('.').pop()], 'Cache-Control': 'no-cache',
         'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
         'Cross-Origin-Opener-Policy': 'same-origin',
       });
-      return res.end(await readFile(new URL('./public/' + file, import.meta.url)));
+      return res.end(await readFile(file instanceof URL ? file : new URL('./public/' + file, import.meta.url)));
     }
     for (const r of routes) {
       const m = r.method === req.method && url.pathname.match(r.re);

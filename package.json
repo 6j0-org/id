@@ -4,9 +4,16 @@
   "private": true,
   "description": "One anonymous passkey identity for every 6j0.org app, with a separate encryption key for each app.",
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "@devopscoop/eat-the-pii": "git+https://gitlab.com/devopscoop/eat-the-pii.git#v0.2.0",
+    "@noble/hashes": "2.4.0",
+    "libphonenumber-js": "1.13.17"
   }
 }
