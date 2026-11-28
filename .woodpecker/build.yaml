@@ -19,8 +19,10 @@
 # Woodpecker substitutes $VAR and ${VAR} in this file before the shell runs,
 # so shell variables are written $$VAR.
 
+# manual is the "Run pipeline" button in the Woodpecker UI; on the default
+# branch it publishes like a push.
 when:
-  - event: [push, pull_request, tag]
+  - event: [push, pull_request, tag, manual]
 
 steps:
   # The tag list for docker-buildx, in .tags (the plugin's default tags_file).
@@ -33,7 +35,7 @@ steps:
         tags="$$short"
         if [ -n "$${CI_COMMIT_TAG:-}" ]; then
           tags="$$tags,$$CI_COMMIT_TAG"
-        elif [ "$$CI_PIPELINE_EVENT" = push ] && [ "$$CI_COMMIT_BRANCH" = "$$CI_REPO_DEFAULT_BRANCH" ]; then
+        elif { [ "$$CI_PIPELINE_EVENT" = push ] || [ "$$CI_PIPELINE_EVENT" = manual ]; } && [ "$$CI_COMMIT_BRANCH" = "$$CI_REPO_DEFAULT_BRANCH" ]; then
           # dev-<sha>-<unix time>: sortable, for Flux image automation (ImagePolicy picks the newest)
           tags="$$tags,latest,dev-$$short-$$(date +%s)"
         fi
@@ -50,12 +52,12 @@ steps:
       platforms: linux/amd64
       dry_run: true
     when:
-      - evaluate: 'CI_PIPELINE_EVENT == "pull_request" || (CI_PIPELINE_EVENT == "push" && CI_COMMIT_BRANCH != CI_REPO_DEFAULT_BRANCH)'
+      - evaluate: 'CI_PIPELINE_EVENT == "pull_request" || ((CI_PIPELINE_EVENT == "push" || CI_PIPELINE_EVENT == "manual") && CI_COMMIT_BRANCH != CI_REPO_DEFAULT_BRANCH)'
 
-  # The default branch and tags: build and push. registry_username and
-  # registry_password are 6j0-org organization secrets (a GitLab group deploy
-  # token with read_registry and write_registry), limited to push and tag
-  # events.
+  # The default branch and tags: build and push, logged in with a 6j0-org
+  # GitLab group deploy token (read_registry and write_registry). Its
+  # username isn't secret; the token is the registry_password organization
+  # secret, limited to push, tag, and manual events.
   - name: publish
     image: woodpeckerci/plugin-docker-buildx:6.1.2
     privileged: true
@@ -63,11 +65,10 @@ steps:
       registry: registry.gitlab.com
       repo: registry.gitlab.com/6j0-org/id
       platforms: linux/amd64
-      username:
-        from_secret: registry_username
+      username: gitlab+deploy-token-17595476
       password:
         from_secret: registry_password
     when:
-      - event: push
+      - event: [push, manual]
         branch: ${CI_REPO_DEFAULT_BRANCH}
       - event: tag
