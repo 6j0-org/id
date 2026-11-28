@@ -1,0 +1,73 @@
+# Builds the server image.
+# Images go to this project's GitLab Container Registry
+# (registry.gitlab.com/6j0-org/id). Pull requests and pushes to other branches only
+# build; the default branch publishes :latest, :<short sha> and
+# :dev-<short sha>-<unix time> (sortable, for Flux image automation), and tags
+# publish :<tag>. Same scheme as .gitlab-ci.yml, which this replaces.
+#
+# Runs on Woodpecker CI (woodpecker.6j0.org). The build steps need
+# `privileged: true` (the docker-buildx plugin runs its own dockerd), which
+# Woodpecker only allows once an admin gives this repo the Security trust:
+# repo settings -> Project -> Trusted.
+#
+# linux/amd64 only for now, where .gitlab-ci.yml also built linux/arm64. The
+# cluster's nodes are all amd64, so arm64 needs QEMU emulation, and Talos
+# doesn't load the binfmt_misc kernel module it depends on yet (see
+# apps/woodpecker/binfmt.yaml in worclustershire-deploy). Add linux/arm64
+# back to both platforms lines once it does.
+#
+# Woodpecker substitutes $VAR and ${VAR} in this file before the shell runs,
+# so shell variables are written $$VAR.
+
+when:
+  - event: [push, pull_request, tag]
+
+steps:
+  # The tag list for docker-buildx, in .tags (the plugin's default tags_file).
+  - name: tags
+    image: alpine:3.22
+    commands:
+      - |
+        set -eu
+        short=$$(echo "$$CI_COMMIT_SHA" | cut -c1-8)
+        tags="$$short"
+        if [ -n "$${CI_COMMIT_TAG:-}" ]; then
+          tags="$$tags,$$CI_COMMIT_TAG"
+        elif [ "$$CI_PIPELINE_EVENT" = push ] && [ "$$CI_COMMIT_BRANCH" = "$$CI_REPO_DEFAULT_BRANCH" ]; then
+          # dev-<sha>-<unix time>: sortable, for Flux image automation (ImagePolicy picks the newest)
+          tags="$$tags,latest,dev-$$short-$$(date +%s)"
+        fi
+        echo "$$tags" > .tags
+        echo "tags: $$tags"
+
+  # Pull requests and other branches: build, push nothing. No
+  # registry credentials, so pull request pipelines never see them.
+  - name: build
+    image: woodpeckerci/plugin-docker-buildx:6.1.2
+    privileged: true
+    settings:
+      repo: registry.gitlab.com/6j0-org/id
+      platforms: linux/amd64
+      dry_run: true
+    when:
+      - evaluate: 'CI_PIPELINE_EVENT == "pull_request" || (CI_PIPELINE_EVENT == "push" && CI_COMMIT_BRANCH != CI_REPO_DEFAULT_BRANCH)'
+
+  # The default branch and tags: build and push. registry_username and
+  # registry_password are 6j0-org organization secrets (a GitLab group deploy
+  # token with read_registry and write_registry), limited to push and tag
+  # events.
+  - name: publish
+    image: woodpeckerci/plugin-docker-buildx:6.1.2
+    privileged: true
+    settings:
+      registry: registry.gitlab.com
+      repo: registry.gitlab.com/6j0-org/id
+      platforms: linux/amd64
+      username:
+        from_secret: registry_username
+      password:
+        from_secret: registry_password
+    when:
+      - event: push
+        branch: ${CI_REPO_DEFAULT_BRANCH}
+      - event: tag
