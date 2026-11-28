@@ -43,12 +43,16 @@ Env vars:
 | `ORIGIN` | from `Host` | e.g. `https://id.6j0.org`. Required in production: passkeys are bound to it, and `https:` turns on `Secure` cookies. |
 | `RP_ID` | `ORIGIN` hostname | Leave it alone. Setting it to the parent domain defeats the point (see above). |
 | `TRUST_PROXY` | unset | Set to `1` behind a reverse proxy, so password rate limits use `X-Forwarded-For` instead of the proxy's address. |
+| `UNSAVED_TTL_DAYS` | `90` | Unsaved identities (see [Just start](#just-start-unsaved-identities)) unused for this many days are deleted, and apps are told. `0` keeps them forever. Needs `ORIGIN`. |
 | `APPS` | none | Comma-separated `name=origin` list of apps allowed to sign in, e.g. `bored=https://bored.6j0.org,chorechart=https://chorechart.6j0.org`. The browser is only ever sent back to these origins. |
 
 **Never rename or reuse an app name.** It's the token audience and goes into the app's key derivation, so renaming
 one changes that app's key and makes everyone's data in it unreadable. Changing `ORIGIN` orphans every passkey.
 
-This is a prototype, so there are no database migrations.
+The database upgrades itself on start: `db.js` runs any migrations it hasn't yet, each once, in a transaction, and
+records how many have run in `PRAGMA user_version`. The `CREATE TABLE` schema at the top of `db.js` is version 0 and
+never changes; a new database starts there and runs every migration too. To change the schema, append a migration to
+`MIGRATIONS`, and never edit one that has shipped. Back up the volume before deploying one.
 
 ## Adding sign-in to an app
 
@@ -65,6 +69,14 @@ This is a prototype, so there are no database migrations.
    `/.well-known/jwks.json`, by `kid`), `iss` = `ID_ORIGIN`, `aud` = `<name>`, `exp`, `nonce`, and that it hasn't
    seen the `jti` before. `sub` is the identity's stable ID. Keep it server-side and give the account its own
    public ID, so people can't link accounts across apps.
+
+   `saved: false` means the identity was made with [Just start](#just-start-unsaved-identities) and its account key
+   hasn't been saved: it lives only in one browser. Show a warning that's hard to miss, something like "You haven't
+   saved your account. If you clear this browser's data or lose this device, you lose everything here," with a link
+   to `ID_ORIGIN/#save`. Run sign-in again at least weekly for these accounts (it's an instant redirect while the
+   browser still has the identity), so the warning goes away once they save, and so the identity doesn't count as
+   unused and get deleted (`UNSAVED_TTL_DAYS`). Tokens from before this claim existed don't have it; treat a missing
+   `saved` as saved.
 
 5. Handle deleted identities: accept `POST /api/id/deleted` with JSON `{ token }`, without a session. Verify the
    token the same way, except that it has no `nonce` and must carry `events: { "6j0/v1/identity-deleted": {} }`
@@ -106,6 +118,32 @@ It prints identities by the combination of ways they have, identities that used 
 unused for 90+ days, and the event totals. Passwords can go when few identities still have one and those few haven't
 used it in months (warn them first, on the manage page). Passkeys can stand alone when `prf-unsupported` is rare
 next to `add:passkey` and `signin:passkey`, and `prf-capable:no` is rare.
+
+## Just start (unsaved identities)
+
+"Just start, and save your account later" on the sign-in page makes an identity with one click and goes straight
+back to the app. It's made like any other, with an account key, but the person doesn't see the key yet: the page
+keeps it in IndexedDB (next to the root secret) and signs in with it whenever the session has run out. Until the
+person saves it, the identity lives only in that browser.
+
+- **Saving** is the usual new-key screen (password manager or file, then type the last 4 characters back), from the
+  manage page or `/#save`. Then `POST /api/account-key/saved` sets `users.saved_at`, and the page deletes its copy.
+  Typing the key in to sign in, or replacing it, also counts as saving it.
+- **Until then**, the manage page warns at the top, passkeys can't be added (a passkey with nobody holding the account
+  key could lock them out), signing out asks first (it deletes the only copy of the key), and deleting confirms with
+  the stored key, after a `confirm()`.
+- **Apps** get `saved: false` in the token (see step 4 above) and should warn and link to `/#save`.
+- **Unused ones are deleted.** `users.last_seen_at` is updated at every sign-in and signed-in request (at most hourly).
+  Unsaved identities not seen for `UNSAVED_TTL_DAYS` (90) are deleted like any other, so apps erase their accounts:
+  their browser data is almost certainly gone, and nobody can ever sign in to them again.
+- **Browsers clear storage.** Safari deletes a site's script-writable storage, IndexedDB included, after 7 days of
+  browser use without the person interacting with it, and it can treat a site that only ever redirects people back as
+  a bounce tracker. An unsaved identity that only passes through `/authorize` can vanish that way on iPhones within a
+  week or two. The page asks for persistent storage (`navigator.storage.persist()`, which Firefox asks the person
+  about), but that doesn't stop Safari. This is why apps should keep warning until the identity is saved.
+- Counted: `create:unsaved`, `signin:unsaved` (sign-ins with the stored key), `save:account-key`, and
+  `expire:unsaved`. `npm run stats` also shows how many are unsaved, and how many of those haven't been used for 30
+  days.
 
 ## Deleting an identity
 

@@ -8,7 +8,7 @@ PRAGMA foreign_keys = ON;
 
 -- An identity has no name or email: just a random GUID, authenticated by an account key, passkeys, and (for older
 -- identities) one username + password.
--- It is the "sub" every 6j0.org app sees for this person.
+-- It is the "sub" every 6j0.org app sees for this person. Migrations below add saved_at and last_seen_at.
 CREATE TABLE IF NOT EXISTS users (
   id         INTEGER PRIMARY KEY,
   guid       TEXT NOT NULL UNIQUE,
@@ -95,5 +95,26 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 `);
 
-// Prototype: no migrations. New tables are added by CREATE TABLE IF NOT EXISTS above; after any other schema change,
-// delete data.sqlite*.
+// ---------- migrations ----------
+// The schema above is version 0 and never changes: a new database is created at version 0 and then migrated like an
+// old one, so both run the same steps. To change the schema, append a migration here (never edit or reorder one that
+// has shipped). Each runs once, in its own transaction, and PRAGMA user_version records how many have run.
+const MIGRATIONS = [
+  // 1: unsaved identities ("Just start"). saved_at is when the person saved the account key (NULL until then);
+  // last_seen_at is when the identity last signed in or was used, so unsaved ones nobody uses can be deleted.
+  // Every identity from before this was made with a saved key or password, so it counts as saved.
+  `ALTER TABLE users ADD COLUMN saved_at TEXT;
+   ALTER TABLE users ADD COLUMN last_seen_at TEXT;
+   UPDATE users SET saved_at = created_at, last_seen_at = created_at;`,
+];
+
+const version = () => db.prepare('PRAGMA user_version').get().user_version;
+for (let v = version(); v < MIGRATIONS.length; v++) {
+  db.exec('BEGIN');
+  try {
+    db.exec(MIGRATIONS[v]);
+    db.exec(`PRAGMA user_version = ${v + 1}`);
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw new Error(`Database migration ${v + 1} failed: ${e.message}`); }
+  console.log(`Migrated the database to version ${v + 1}`);
+}

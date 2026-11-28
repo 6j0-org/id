@@ -21,6 +21,14 @@ const label = (r) => [r.ak && 'account key', r.pk && 'passkey', r.pw && 'passwor
 const total = combos.reduce((s, r) => s + r.n, 0);
 table(`Identities by ways to sign in (${total} in all)`, combos.map(r => [label(r), r.n]));
 
+// "Just start" identities whose account key isn't saved yet: how many, and how many look abandoned. The events below
+// say how many were started (create:unsaved), saved (save:account-key), and deleted unused (expire:unsaved).
+const unsaved = (where = '') => db.prepare(`SELECT COUNT(*) n FROM users WHERE saved_at IS NULL ${where}`).get().n;
+table('Unsaved identities', [
+  ['all', unsaved()],
+  ['not used for 30+ days', unsaved(`AND last_seen_at < datetime('now', '-30 days')`)],
+]);
+
 // Identities that used each way in the window, from each way's last_used_at. A password still in use is someone
 // who hasn't switched yet; one unused for months can go with little harm.
 const used = (sql) => db.prepare(sql).get(`-${DAYS} days`).n;
