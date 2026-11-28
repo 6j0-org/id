@@ -2,7 +2,7 @@
 
 One anonymous identity, one sign-in, for every 6j0.org app, and a separate encryption key for each app.
 
-Apps send people here to sign in (`id.6j0.org/authorize`). This service runs the passkey (or password) sign-in and sends the browser back
+Apps send people here to sign in (`id.6j0.org/authorize`). This service runs the sign-in (account key or passkey) and sends the browser back
 to the app with:
 
 - a **signed token** (an Ed25519 JWT with `aud` set to the app's name) that the app's server checks against
@@ -10,19 +10,9 @@ to the app with:
 - that **app's own encryption key**, encrypted to a one-time key the app's page made, in the URL fragment (browsers
   don't send the fragment to any server).
 
-**Passkeys are turned off in the page for now** (`PASSKEYS_ENABLED` in `public/id.js`), because PRF doesn't work
-reliably yet: people sign in and create identities with a username and password only. Existing passkeys still show on
-the manage page, where they can be removed or used to confirm it's you, and the server's passkey routes are unchanged.
-
-Usernames can't contain personal info: email addresses (including spelled-out ones like `me-at-gmail-dot-com`),
-phone numbers, handles, card, bank, or Social Security numbers, or street addresses, as found by
-[eat-the-pii](#eat-the-pii) in `public/pii.js`. The page pops up a warning saying what it found as soon as one is
-typed or autofilled, and the server rejects them. This applies only when a username is chosen or changed, never at
-sign-in, so usernames picked before the rule (or before eat-the-pii learns a new pattern) keep working.
-
-Identities are a random GUID plus one or more passkeys and/or one username + password. No name or email. The
-password is a fallback for passkey managers that can't do PRF (see below); usernames are private, used only to sign
-in, and never given to apps.
+Identities are a random GUID plus an **account key**, optionally one or more **passkeys**, and, for older
+identities, a **username + password** that's being retired. No name, email, or phone number. See
+[Ways to sign in](#ways-to-sign-in-and-retiring-old-ones).
 
 ## Why a separate service
 
@@ -48,7 +38,7 @@ Env vars:
 | Var | Default | |
 |---|---|---|
 | `PORT` | `4000` | |
-| `DB_PATH` | `./data.sqlite` | Identities, passkey public keys, password hashes, wrapped root secrets, sessions, and deletion notices not yet delivered. |
+| `DB_PATH` | `./data.sqlite` | Identities, account key and password hashes, passkey public keys, wrapped root secrets, sessions, deletion notices not yet delivered, and anonymous daily counts. |
 | `SIGNING_KEY_PATH` | `signing-key.pem` next to `DB_PATH` | Ed25519 token signing key, generated on first start. |
 | `ORIGIN` | from `Host` | e.g. `https://id.6j0.org`. Required in production: passkeys are bound to it, and `https:` turns on `Secure` cookies. |
 | `RP_ID` | `ORIGIN` hostname | Leave it alone. Setting it to the parent domain defeats the point (see above). |
@@ -84,14 +74,49 @@ This is a prototype, so there are no database migrations.
 The bored repo is the reference implementation: `idtoken.js` (server), `finishIdSignIn` in `public/secure.js`, and
 `/api/id/deleted` in `server.js`.
 
+## Ways to sign in, and retiring old ones
+
+| Way | Status | |
+|---|---|---|
+| **Account key** | Every new identity | A random secret the page generates, like `6J0-3P2C-9YF1-3CYC-TCXV-N7G7-P1KE-SN4H`: 26 Crockford base32 characters (130 bits) and 2 check characters that catch typos. No username: the key finds the identity and proves it. Password managers save it under the username "6j0.org account key", and the page offers it as a file. Before it's saved, the person types its last 4 characters back. It can be replaced from the manage page (the old one stops working). |
+| **Passkey** | Optional, next to an account key | One-tap sign-in when the passkey manager does PRF. PRF still fails with some (Bitwarden, for one), and a passkey without it can sign but can't unlock anything, so the server won't add a passkey to an identity without an account key or password to fall back on, and there's no way to create an identity with only a passkey. |
+| **Username + password** | Retiring | Existing ones still sign in, but new ones can't be made or changed. After each password sign-in, until the identity has an account key, the page asks to switch, with "Remove my old username and password" checked; "Not now" still signs in. The manage page keeps asking. A password can only be removed once there's an account key. |
+
+The plan is to move people from **username + password** to **account key + passkey**, and later, once PRF works in
+the passkey managers people actually use, to **passkeys on their own**. That last step is a policy change in
+`hasFallback` (`server.js`) and the manage page, not a new design.
+
+Adding any way in (an account key, a replacement one, or a passkey) and deleting the identity need a fresh check that
+it's the owner, not just a session: `proveOwner` in `server.js`, with the account key, the password, or a passkey
+assertion against a challenge from `POST /api/proof/options`. The page unlocks the root secret in the same step.
+
+### Who uses what
+
+Each way records when it was added and last used, and the server keeps anonymous daily counts (`daily_counts`: no
+user IDs) of sign-ins by way, new account keys, switches from passwords, removed passwords, new passkeys, what
+browsers said about PRF at account key and password sign-ins (`prf-capable:yes|no|unknown`, from
+`getClientCapabilities`), and passkeys that turned out not to do PRF (`prf-unsupported:*`, reported by the page).
+To see them:
+
+```sh
+npm run stats        # last 30 days; npm run stats -- 90 for 90
+```
+
+It prints identities by the combination of ways they have, identities that used each way in the window, passwords
+unused for 90+ days, and the event totals. Passwords can go when few identities still have one and those few haven't
+used it in months (warn them first, on the manage page). Passkeys can stand alone when `prf-unsupported` is rare
+next to `add:passkey` and `signin:passkey`, and `prf-capable:no` is rare.
+
 ## Deleting an identity
 
 At the bottom of the page, "Delete your identity" lists every app in `APPS` and says that deleting the identity
-deletes the person's accounts in all of them. To confirm, they sign in again with a passkey or their password: a
-session alone can't delete an identity. Apps can link to `/#delete` to go straight there, after sign-in if needed.
+deletes the person's accounts in all of them. To confirm, they prove it's them again with their account key, a
+passkey, or their password: a session alone can't delete an identity. Apps can link to `/#delete` to go straight
+there, after sign-in if needed.
 
-`POST /api/identity/delete` takes a passkey assertion (against a challenge from `POST /api/identity/delete/options`)
-or the password's auth key, then deletes the identity, with its passkeys, password, and sessions, and queues a notice for
+`POST /api/identity/delete` takes `{ proof }` (see `proveOwner` in `server.js`: a passkey assertion against a challenge
+from `POST /api/proof/options`, or the account key's or password's auth key), then deletes the identity, with its
+account key, passkeys, password, and sessions, and queues a notice for
 each app in `deletion_notices`. The server then POSTs a signed token to each app's `/api/id/deleted` (see step 5
 above), right away and then every minute for whatever's due, backing off from a minute up to 12 hours between tries.
 A notice is removed when the app answers 2xx, or after 30 days, when the server logs the app and identity GUID so the
@@ -109,7 +134,9 @@ CSP allows `script-src 'self'` plus the one inline script, the import map in `pu
 ### eat-the-pii
 
 **[@devopscoop/eat-the-pii](https://gitlab.com/devopscoop/eat-the-pii)** (MIT), for personal info in usernames
-(`public/pii.js`, shared by the page and the server). It isn't on the npm registry, so `package.json` points at its
+(`public/pii.js`, shared by the page and the server). No new usernames are made any more, so it only explains why an
+invalid username typed at password sign-in can't be anyone's (most often, it's an email address). It can go along
+with passwords. It isn't on the npm registry, so `package.json` points at its
 git repository by tag. It needs **[libphonenumber-js](https://www.npmjs.com/package/libphonenumber-js)** (MIT) for
 phone numbers: the page gets that package's one-file bundle (`/lib/libphonenumber-min.js`) through the small
 wrapper `public/libphonenumber.js`, and the import map points both package names at those files.
@@ -117,7 +144,8 @@ wrapper `public/libphonenumber.js`, and the import map points both package names
 ### @noble/hashes
 
 **[@noble/hashes](https://github.com/paulmillr/noble-hashes) 2.4.0** (MIT, npm dependency), for Argon2id, which
-WebCrypto doesn't have. `server.js` serves six of its files (`argon2.js` and what it imports) from `node_modules` at
+WebCrypto doesn't have. Only password sign-in uses it (account keys are random, so they need no slow key
+derivation), so it can go along with passwords. `server.js` serves six of its files (`argon2.js` and what it imports) from `node_modules` at
 `/lib/noble-hashes/`, so the page needs no `wasm-unsafe-eval`.
 
 - Integrity in `package-lock.json`: `sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA==`
@@ -131,25 +159,26 @@ WebCrypto doesn't have. `server.js` serves six of its files (`argon2.js` and wha
 
 | Piece | Where |
 |---|---|
-| Root secret: random 32 bytes per identity, wrapped under `HKDF(PRF output)` for each passkey. The server stores only the wrapped copies. | `public/id.js` |
+| Root secret: random 32 bytes per identity, wrapped under a key from each way to sign in: the account key, `HKDF(PRF output)` for each passkey, and the password. The server stores only the wrapped copies. | `public/id.js` |
+| Account key: HKDF turns its 26 characters into a lookup and an auth key, which the browser sends (the server stores the SHA-256 of each and finds the identity by the lookup's), and a key that wraps the root secret and never leaves the browser. 130 random bits, so a fast hash is enough and nothing is left to guess, online or from a stolen database. | `public/id.js`, `server.js` |
 | After sign-in, the root secret stays in IndexedDB as a non-extractable key, so apps sign in without another passkey prompt until you sign out here. | `public/id.js` |
 | App key: `HKDF(root, salt "6j0-id", info "6j0/v1/app/<name>")`. | `public/id.js` |
-| Password fallback: the page runs `Argon2id(password, random salt, m=64 MiB, t=3, p=1)` and splits it with HKDF into an auth key (sent to sign in; the server stores `scrypt(auth key)`) and a key that wraps the root secret like a passkey's (never leaves the browser). The password itself is never sent. The cost is stored per password, and the server rejects anything below the current one. Anyone with the database can still guess weak passwords offline, so the page requires 12+ characters, rejects obvious ones, and offers a generated one. | `public/id.js`, `server.js` |
-| Unknown usernames get a stable fake salt from `/api/password/prelogin`, and the same "Wrong username or password" (after the same scrypt work) as wrong passwords, so usernames can't be probed that way. Registration does say when a username is taken. | `server.js` |
+| Password (retiring): the page runs `Argon2id(password, random salt, m=64 MiB, t=3, p=1)` and splits it with HKDF into an auth key (sent to sign in; the server stores `scrypt(auth key)`) and a key that wraps the root secret like a passkey's (never leaves the browser). The password itself is never sent. The cost is stored per password, and the server rejects anything below the current one. Anyone with the database can still guess weak passwords offline, one reason they're being retired. | `public/id.js`, `server.js` |
+| Unknown usernames get a stable fake salt from `/api/password/prelogin`, and the same "Wrong username or password" (after the same scrypt work) as wrong passwords, so usernames can't be probed that way. | `server.js` |
 | Tokens: EdDSA JWT, 2-minute lifetime, `{iss, sub, aud, nonce, iat, exp, jti}`. Deletion notices are the same without `nonce`, plus `events: {"6j0/v1/identity-deleted": {}}`. | `tokens.js`, `server.js` |
 | Passkey verification (`node:crypto` only). | `webauthn.js` (shared with bored) |
 
 ## TODO
 
-- [ ] **P0: Rate limiting** on passkey identity creation and sign-in. Password routes have basic in-memory limits
-  (per IP, and 10 sign-in attempts per username per 15 minutes); behind a proxy, set `TRUST_PROXY=1`. A per-username
-  limit also lets anyone lock a username out for 15 minutes.
-- [ ] **P1: A signed-in session can add a passkey or a password** without re-proving it's the owner to the server.
-  It can't decrypt anything (that needs the root secret), but it gains a lasting way in. Consider requiring a fresh
-  passkey or password check. Changing a password and deleting the identity already require one.
-- [ ] **P2: Password KDF cost.** Argon2id in plain JS is about 5× slower than native, so attackers guessing offline
-  have that much of an edge. Revisit `KDF` (both `server.js` and `public/id.js`) as devices get faster; to upgrade
-  existing passwords, re-wrap with the new cost after a successful sign-in.
+- [ ] **P0: Rate limiting** on passkey sign-in. Account key and password routes have basic in-memory limits (per IP,
+  plus 10 password sign-in attempts per username per 15 minutes); behind a proxy, set `TRUST_PROXY=1`. The
+  per-username limit also lets anyone lock a username out for 15 minutes (another reason passwords are going).
+- [ ] **P1: Retire passwords.** Watch `npm run stats`. When few identities still have one, warn on the manage page
+  with a date, then turn off password sign-in and drop Argon2id, `@noble/hashes`, eat-the-pii, and libphonenumber-js.
+- [ ] **P2: Let passkeys stand alone** once PRF is common in the passkey managers people use (see
+  [Who uses what](#who-uses-what)): relax `hasFallback` in `server.js` and the manage page's nudges.
+- [ ] **P2: Removing an account key or passkey doesn't need a fresh check,** only a session. It can't lock the owner
+  out (there's always a way left), but a stolen session could remove a passkey.
 - [ ] **P0: Back up the volume.** Losing the database loses every identity, and with it every app's encrypted data.
   Losing the signing key just means apps re-fetch the new one.
 - [ ] **P1: This page can derive every app's key** for whoever signs in, so a compromised id.6j0.org (or its
@@ -158,6 +187,8 @@ WebCrypto doesn't have. `server.js` serves six of its files (`argon2.js` and wha
   Session tokens are stored unhashed.
 - [ ] **P1: Signing out here doesn't sign you out of apps** that already have their own session.
 - [ ] **P2: Passkey challenges live in process memory,** so run one replica.
-- [ ] **P2: Removing a passkey doesn't rotate the root secret** (rotating it would change every app key).
-- [ ] **P2: Recheck PRF support in password managers** (Bitwarden, KeePassXC). As of 2026-11-15 no free,
-  open-source one ships it; details in the bored repo's `TODO.md`. Update `PRF_ADVICE` when that changes.
+- [ ] **P2: Removing a passkey or replacing the account key doesn't rotate the root secret** (rotating it would
+  change every app key). Anyone who already had the old key or passkey's PRF output, and a wrapped copy, keeps it.
+- [ ] **P2: Recheck PRF support in password managers** (Bitwarden, KeePassXC, Proton Pass, 1Password). As of
+  2026-11-15 no free, open-source one ships it; details in the bored repo's `TODO.md`. Update `PRF_ADVICE` when that
+  changes.

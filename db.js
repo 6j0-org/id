@@ -6,7 +6,8 @@ db.exec(`
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 
--- An identity has no name or email: just a random GUID, authenticated by passkeys and/or one username + password.
+-- An identity has no name or email: just a random GUID, authenticated by an account key, passkeys, and (for older
+-- identities) one username + password.
 -- It is the "sub" every 6j0.org app sees for this person.
 CREATE TABLE IF NOT EXISTS users (
   id         INTEGER PRIMARY KEY,
@@ -28,6 +29,21 @@ CREATE TABLE IF NOT EXISTS passkeys (
   last_used_at  TEXT
 );
 
+-- At most one account key per identity: a random 130-bit secret the page generates (see public/id.js), which signs in
+-- without a username. The browser derives three unrelated values from it with HKDF and sends only two: lookup, which
+-- finds the identity, and auth_key, which proves it. The server stores their SHA-256 (the key is random, so no slow
+-- hash is needed). wrapped_root is the root secret wrapped under the third value, which never leaves the browser.
+CREATE TABLE IF NOT EXISTS account_keys (
+  id           INTEGER PRIMARY KEY,
+  user_id      INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+  lookup_hash  TEXT NOT NULL UNIQUE,                  -- SHA-256(lookup), base64url
+  auth_hash    TEXT NOT NULL,                         -- SHA-256(auth_key), base64url
+  wrapped_root TEXT NOT NULL,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  last_used_at TEXT
+);
+
+-- Being retired in favor of account keys: existing ones still sign in, but new ones can't be made.
 -- At most one username + password per identity, for people whose passkey manager can't do PRF (see public/id.js).
 -- The browser never sends the password: it runs Argon2id(password, salt, kdf) itself and sends only auth_key, a
 -- separate HKDF output. auth_hash is scrypt(auth_key). wrapped_root is the root secret wrapped under another HKDF
@@ -63,6 +79,15 @@ CREATE TABLE IF NOT EXISTS deletion_notices (
   created_at INTEGER NOT NULL                        -- ms since the epoch
 );
 
+-- Anonymous daily counts, for deciding when an old sign-in method can go (see stats.js): sign-ins by method, new
+-- account keys and passkeys, whether browsers say they can do PRF, and passkeys that turned out not to. No user IDs.
+CREATE TABLE IF NOT EXISTS daily_counts (
+  day   TEXT NOT NULL,                                -- YYYY-MM-DD, UTC
+  event TEXT NOT NULL,
+  n     INTEGER NOT NULL,
+  PRIMARY KEY (day, event)
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   token      TEXT PRIMARY KEY,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -70,4 +95,5 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 `);
 
-// Prototype: no migrations. After a schema change, delete data.sqlite*.
+// Prototype: no migrations. New tables are added by CREATE TABLE IF NOT EXISTS above; after any other schema change,
+// delete data.sqlite*.

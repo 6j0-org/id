@@ -77,15 +77,15 @@ function tx(fn) {
   catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 
-// ---------- passwords ----------
+// ---------- passwords (being retired) ----------
+// Existing usernames + passwords still sign in, but new ones can't be made: people switch to an account key instead.
 // The browser never sends the password (see public/id.js): it sends authKey = HKDF(Argon2id(password, salt, kdf)),
 // which we hash again with scrypt. The key that unwraps the root secret is a different HKDF output and stays in the
-// browser. Anyone with the database can still guess passwords offline, which is why the page insists on strong ones.
+// browser. Anyone with the database can still guess weak passwords offline, which is one reason they're going.
 
 const scryptAsync = promisify(scrypt);
 const SCRYPT = { N: 16384, r: 8, p: 1 };
-// Argon2id cost for new passwords (RFC 9106's second recommended option, with one lane), and the floor we accept.
-// Stored per password, so it can be raised later without breaking existing ones. Keep in sync with public/id.js.
+// The Argon2id cost new passwords used, which unknown usernames are given (with a fake salt) so they look real.
 const KDF = { alg: 'argon2id', m: 65536, t: 3, p: 1 }; // m in KiB: 64 MiB
 const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/;
 function username(v) {
@@ -95,23 +95,9 @@ function username(v) {
   if (!USERNAME_RE.test(u)) throw new HttpError(400, usernamePii(u) || 'Usernames are 3–32 letters, numbers, dots, dashes or underscores, starting with a letter or number.');
   return u;
 }
-// No personal info in new or changed usernames (public/pii.js). Only checked when a username is chosen, never at
-// sign-in, so usernames picked before this rule (or before eat-the-pii learned a new pattern) still work.
-function noPii(name) {
-  const problem = usernamePii(name);
-  if (problem) throw new HttpError(400, problem);
-}
 function bytes64(v, field, length) {
   if (typeof v !== 'string' || !/^[A-Za-z0-9_-]+$/.test(v) || Buffer.from(v, 'base64url').length !== length) throw new HttpError(400, `Bad ${field}`);
   return v;
-}
-function kdf(v) {
-  const ok = v && v.alg === 'argon2id' && Object.keys(v).length === 4
-    && Number.isInteger(v.m) && v.m >= KDF.m && v.m <= 1048576    // up to 1 GiB
-    && Number.isInteger(v.t) && v.t >= KDF.t && v.t <= 20
-    && Number.isInteger(v.p) && v.p >= 1 && v.p <= 4;
-  if (!ok) throw new HttpError(400, 'Bad kdf');
-  return JSON.stringify({ alg: v.alg, m: v.m, t: v.t, p: v.p });
 }
 
 async function hashAuthKey(authKey) {
@@ -148,20 +134,59 @@ function limit(key, max) {
 // Behind a reverse proxy, set TRUST_PROXY=1 so limits apply per client rather than to the proxy.
 const clientIp = (req) => (process.env.TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress;
 
-// The validated fields shared by register and set/change password.
-const passwordFields = (body) => ({
-  username: username(body.username),
-  salt: bytes64(body.salt, 'salt', 16),
-  kdf: kdf(body.kdf),
-  authKey: bytes64(body.authKey, 'auth key', 32),
+// ---------- account keys ----------
+// The browser derives lookup, authKey, and a wrapping key from the account key (see public/id.js) and sends the first
+// two. The key has 130 random bits, so a plain SHA-256 of each is enough: nobody can guess their way back to it.
+const sha256 = (b64) => createHash('sha256').update(Buffer.from(b64, 'base64url')).digest('base64url');
+const sameHash = (a, b) => timingSafeEqual(Buffer.from(a, 'base64url'), Buffer.from(b, 'base64url'));
+const accountKeyFields = (body) => ({
+  lookupHash: sha256(bytes64(body.lookup, 'lookup', 32)),
+  authHash: sha256(bytes64(body.authKey, 'auth key', 32)),
   wrappedRoot: sealed(body.wrappedRoot, 'wrapped root'),
 });
-const taken = (name, exceptUserId = 0) => Boolean(q('SELECT 1 FROM passwords WHERE username = ? AND user_id != ?').get(name, exceptUserId));
+
+// ---------- ways to sign in ----------
 const signInMethods = (userId) => q('SELECT COUNT(*) n FROM passkeys WHERE user_id = ?').get(userId).n
-  + q('SELECT COUNT(*) n FROM passwords WHERE user_id = ?').get(userId).n;
+  + q('SELECT COUNT(*) n FROM passwords WHERE user_id = ?').get(userId).n
+  + q('SELECT COUNT(*) n FROM account_keys WHERE user_id = ?').get(userId).n;
+// Passkeys never stand alone: PRF still fails on some devices and passkey managers, and a passkey without it can
+// sign in but can't unlock anything. So adding one needs an account key (or, for now, a password) to fall back on.
+const hasFallback = (userId) => Boolean(q('SELECT 1 FROM account_keys WHERE user_id = ?').get(userId)
+  || q('SELECT 1 FROM passwords WHERE user_id = ?').get(userId));
+
+// Anonymous daily counts, for deciding when an old method can go (stats.js). Never anything that names a person.
+const count = (event) => q(`INSERT INTO daily_counts (day, event, n) VALUES (date('now'), ?, 1)
+  ON CONFLICT (day, event) DO UPDATE SET n = n + 1`).run(event);
+// What the browser said about PRF at an account key or password sign-in (getClientCapabilities): true, false, or
+// null when it can't tell. It's what passkeys would get on that browser, before any password manager steps in.
+const countPrf = (v) => count(`prf-capable:${v === true ? 'yes' : v === false ? 'no' : 'unknown'}`);
+
+// A fresh check that it's the owner, not just a session, for anything that adds a way in or deletes the identity.
+// proof is one of { passkey: <assertion against a challenge from /api/proof/options> }, { accountKey: { authKey } },
+// or { password: { authKey } }, derived in the browser as for sign-in.
+async function proveOwner(req, user, proof) {
+  if (proof?.passkey) {
+    const pk = q('SELECT * FROM passkeys WHERE credential_id = ? AND user_id = ?').get(String(proof.passkey.credentialId || ''), user.id);
+    if (!pk) throw new HttpError(403, "That passkey isn't one of this identity's.");
+    const { signCount, data } = verifyAssertion(proof.passkey, pk, webauthnCtx(req, 'proof'));
+    if (data.userId !== user.id) throw new HttpError(403, 'Passkey request was for a different identity');
+    q(`UPDATE passkeys SET sign_count = ?, last_used_at = datetime('now') WHERE id = ?`).run(signCount, pk.id);
+  } else if (proof?.accountKey) {
+    limit(`proof:${user.id}`, 10);
+    const ak = q('SELECT * FROM account_keys WHERE user_id = ?').get(user.id);
+    if (!ak) throw new HttpError(400, 'This identity has no account key.');
+    if (!sameHash(sha256(bytes64(proof.accountKey.authKey, 'auth key', 32)), ak.auth_hash)) throw new HttpError(403, "That isn't this identity's account key.");
+  } else if (proof?.password) {
+    const pw = q('SELECT * FROM passwords WHERE user_id = ?').get(user.id);
+    if (!pw) throw new HttpError(400, 'This identity has no password.');
+    limit(`login-user:${pw.username}`, 10);
+    if (!await checkAuthKey(bytes64(proof.password.authKey, 'auth key', 32), pw.auth_hash)) throw new HttpError(403, 'That password is wrong.');
+  } else throw new HttpError(400, "Confirm it's you first.");
+}
 
 const publicUser = (u) => ({ guid: u.guid });
 const userEntity = (guid) => ({ id: Buffer.from(guid).toString('base64url'), name: `6j0.org ${guid.slice(0, 8)}`, displayName: '6j0.org identity' });
+const webauthnCtx = (req, kind) => ({ origin: originOf(req), rpId: rpIdOf(req), kind });
 
 // ---------- routes ----------
 
@@ -173,26 +198,47 @@ const route = (method, pattern, handler, { auth = true } = {}) => {
   routes.push({ method, re, keys, handler, auth });
 };
 
-const webauthnCtx = (req, kind) => ({ origin: originOf(req), rpId: rpIdOf(req), kind });
-
-// Create an identity: the server picks the GUID; the browser creates a passkey with PRF, makes a random root secret,
-// and sends it back only wrapped under that passkey's PRF-derived key.
-route('POST', '/api/passkey/register/options', async ({ req, res }) => {
-  const guid = randomUUID();
-  send(res, 200, { challenge: newChallenge('register', { guid }), rp: { id: rpIdOf(req), name: '6j0.org' }, user: userEntity(guid) });
-}, { auth: false });
-
-route('POST', '/api/passkey/register/verify', async ({ req, body, res }) => {
-  const reg = verifyRegistration(body, webauthnCtx(req, 'register'));
-  const wrapped = sealed(body.wrappedRoot, 'wrapped root');
+// Create an identity with an account key: the browser generates the key and a random root secret, and sends lookup,
+// authKey, and the root secret wrapped under the account key's wrapping key.
+route('POST', '/api/account-key/register', async ({ req, body, res }) => {
+  limit(`register:${clientIp(req)}`, 20);
+  const f = accountKeyFields(body);
   const userId = tx(() => {
-    const { lastInsertRowid } = q('INSERT INTO users (guid) VALUES (?)').run(reg.data.guid);
-    q(`INSERT INTO passkeys (user_id, credential_id, public_key, alg, sign_count, wrapped_root, last_used_at)
-       VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`).run(lastInsertRowid, reg.credentialId, reg.publicKey, reg.alg, reg.signCount, wrapped);
+    const { lastInsertRowid } = q('INSERT INTO users (guid) VALUES (?)').run(randomUUID());
+    q(`INSERT INTO account_keys (user_id, lookup_hash, auth_hash, wrapped_root, last_used_at) VALUES (?, ?, ?, ?, datetime('now'))`)
+      .run(lastInsertRowid, f.lookupHash, f.authHash, f.wrappedRoot);
     return lastInsertRowid;
   });
+  count('create:account-key');
+  countPrf(body.prf);
   send(res, 200, { user: publicUser(q('SELECT * FROM users WHERE id = ?').get(userId)) }, newSession(userId));
 }, { auth: false });
+
+route('POST', '/api/account-key/login', async ({ req, body, res }) => {
+  limit(`login-ip:${clientIp(req)}`, 50);
+  const lookupHash = sha256(bytes64(body.lookup, 'lookup', 32)), authHash = sha256(bytes64(body.authKey, 'auth key', 32));
+  const ak = q('SELECT * FROM account_keys WHERE lookup_hash = ?').get(lookupHash);
+  if (!ak || !sameHash(authHash, ak.auth_hash)) throw new HttpError(401, "That account key doesn't belong to any identity. Was it replaced, or the identity deleted?");
+  q(`UPDATE account_keys SET last_used_at = datetime('now') WHERE id = ?`).run(ak.id);
+  count('signin:account-key');
+  countPrf(body.prf);
+  const user = q('SELECT * FROM users WHERE id = ?').get(ak.user_id);
+  send(res, 200, { user: publicUser(user), wrappedRoot: ak.wrapped_root }, newSession(user.id));
+}, { auth: false });
+
+// Add an account key, or replace it (the old one stops working). Needs a fresh check that it's the owner.
+route('PUT', '/api/account-key', async ({ req, user, body, res }) => {
+  const f = accountKeyFields(body);
+  await proveOwner(req, user, body.proof);
+  const had = Boolean(q('SELECT 1 FROM account_keys WHERE user_id = ?').get(user.id));
+  q(`INSERT INTO account_keys (user_id, lookup_hash, auth_hash, wrapped_root) VALUES (?, ?, ?, ?)
+     ON CONFLICT (user_id) DO UPDATE SET lookup_hash = excluded.lookup_hash, auth_hash = excluded.auth_hash,
+       wrapped_root = excluded.wrapped_root, created_at = datetime('now'), last_used_at = NULL`)
+    .run(user.id, f.lookupHash, f.authHash, f.wrappedRoot);
+  // "add" from a password is someone moving off passwords; from passkeys only, someone getting a fallback.
+  count(had ? 'replace:account-key' : q('SELECT 1 FROM passwords WHERE user_id = ?').get(user.id) ? 'add:account-key:from-password' : 'add:account-key:from-passkey');
+  send(res, 200, { ok: true });
+});
 
 route('POST', '/api/passkey/login/options', async ({ req, res }) => {
   send(res, 200, { challenge: newChallenge('login'), rpId: rpIdOf(req) });
@@ -205,43 +251,32 @@ route('POST', '/api/passkey/login/verify', async ({ req, body, res }) => {
   const user = q('SELECT * FROM users WHERE id = ?').get(pk.user_id);
   if (body.userHandle && Buffer.from(body.userHandle, 'base64url').toString() !== user.guid) throw new HttpError(401, 'Passkey user mismatch');
   q(`UPDATE passkeys SET sign_count = ?, last_used_at = datetime('now') WHERE id = ?`).run(signCount, pk.id);
+  count('signin:passkey');
   send(res, 200, { user: publicUser(user), wrappedRoot: pk.wrapped_root }, newSession(user.id));
 }, { auth: false });
 
-// Add another passkey: the browser unlocks the root secret with an existing passkey, then wraps it for the new one.
+// Add a passkey: the browser unlocks the root secret (which proves it's the owner), then wraps it for the new passkey.
+// There's no way to create an identity with only a passkey (see hasFallback).
 route('POST', '/api/passkey/add/options', async ({ req, user, res }) => {
-  const mine = q('SELECT credential_id, wrapped_root FROM passkeys WHERE user_id = ?').all(user.id);
+  if (!hasFallback(user.id)) throw new HttpError(409, 'Add an account key first, so a passkey that stops working can’t lock you out.');
   send(res, 200, {
     challenge: newChallenge('add', { userId: user.id }),
     rp: { id: rpIdOf(req), name: '6j0.org' },
     user: userEntity(user.guid),
-    existing: mine.map(p => ({ credentialId: p.credential_id, wrappedRoot: p.wrapped_root })),
+    existing: q('SELECT credential_id FROM passkeys WHERE user_id = ?').all(user.id).map(p => p.credential_id),
   });
 });
 
 route('POST', '/api/passkey/add/verify', async ({ req, user, body, res }) => {
   const reg = verifyRegistration(body, webauthnCtx(req, 'add'));
   if (reg.data.userId !== user.id) throw new HttpError(403, 'Passkey request was for a different identity');
+  await proveOwner(req, user, body.proof);
+  if (!hasFallback(user.id)) throw new HttpError(409, 'Add an account key first, so a passkey that stops working can’t lock you out.');
   q(`INSERT INTO passkeys (user_id, credential_id, public_key, alg, sign_count, wrapped_root) VALUES (?, ?, ?, ?, ?, ?)`)
     .run(user.id, reg.credentialId, reg.publicKey, reg.alg, reg.signCount, sealed(body.wrappedRoot, 'wrapped root'));
+  count('add:passkey');
   send(res, 200, { ok: true });
 });
-
-// Create an identity with a username + password instead of a passkey.
-route('POST', '/api/password/register', async ({ req, body, res }) => {
-  limit(`register:${clientIp(req)}`, 20);
-  const f = passwordFields(body);
-  noPii(f.username);
-  if (taken(f.username)) throw new HttpError(409, 'That username is taken. Try another one.');
-  const authHash = await hashAuthKey(f.authKey);
-  const userId = tx(() => {
-    const { lastInsertRowid } = q('INSERT INTO users (guid) VALUES (?)').run(randomUUID());
-    q(`INSERT INTO passwords (user_id, username, salt, kdf, auth_hash, wrapped_root, last_used_at)
-       VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`).run(lastInsertRowid, f.username, f.salt, f.kdf, authHash, f.wrappedRoot);
-    return lastInsertRowid;
-  });
-  send(res, 200, { user: publicUser(q('SELECT * FROM users WHERE id = ?').get(userId)) }, newSession(userId));
-}, { auth: false });
 
 // Step 1 of password sign-in: the Argon2id salt and cost for a username (fake but stable ones if it doesn't exist).
 route('POST', '/api/password/prelogin', async ({ req, body, res }) => {
@@ -251,7 +286,8 @@ route('POST', '/api/password/prelogin', async ({ req, body, res }) => {
   send(res, 200, pw ? { salt: pw.salt, kdf: JSON.parse(pw.kdf) } : { salt: fakeSalt(name), kdf: KDF });
 }, { auth: false });
 
-// Step 2: check authKey. Unknown username and wrong password get the same answer.
+// Step 2: check authKey. Unknown username and wrong password get the same answer. accountKey says whether the
+// identity has one yet, so the page knows to offer the switch.
 route('POST', '/api/password/login', async ({ req, body, res }) => {
   const name = username(body.username);
   limit(`login-ip:${clientIp(req)}`, 50);
@@ -261,53 +297,58 @@ route('POST', '/api/password/login', async ({ req, body, res }) => {
   const ok = await checkAuthKey(authKey, pw?.auth_hash || DUMMY_HASH);
   if (!pw || !ok) throw new HttpError(401, 'Wrong username or password.');
   q(`UPDATE passwords SET last_used_at = datetime('now') WHERE id = ?`).run(pw.id);
+  count('signin:password');
+  countPrf(body.prf);
   const user = q('SELECT * FROM users WHERE id = ?').get(pw.user_id);
-  send(res, 200, { user: publicUser(user), wrappedRoot: pw.wrapped_root }, newSession(user.id));
+  const accountKey = Boolean(q('SELECT 1 FROM account_keys WHERE user_id = ?').get(user.id));
+  send(res, 200, { user: publicUser(user), wrappedRoot: pw.wrapped_root, accountKey }, newSession(user.id));
 }, { auth: false });
 
-// My password, if any: what the page needs to unlock the root secret with it (and to show the username).
-route('GET', '/api/password', async ({ user, res }) => {
-  const pw = q('SELECT username, salt, kdf, wrapped_root, created_at, last_used_at FROM passwords WHERE user_id = ?').get(user.id);
-  send(res, 200, { password: pw ? { username: pw.username, salt: pw.salt, kdf: JSON.parse(pw.kdf), wrappedRoot: pw.wrapped_root,
-    created_at: pw.created_at, last_used_at: pw.last_used_at } : null });
-});
-
-// Set a password, or change it. Changing needs proof of the current one (currentAuthKey), so a stolen session
-// can't lock the owner out of their password.
-route('PUT', '/api/password', async ({ req, user, body, res }) => {
-  const f = passwordFields(body);
-  const current = q('SELECT * FROM passwords WHERE user_id = ?').get(user.id);
-  if (current) {
-    limit(`login-user:${current.username}`, 10);
-    if (!await checkAuthKey(bytes64(body.currentAuthKey, 'current auth key', 32), current.auth_hash)) throw new HttpError(403, 'Your current password is wrong.');
-  }
-  if (f.username !== current?.username) noPii(f.username);
-  if (taken(f.username, user.id)) throw new HttpError(409, 'That username is taken. Try another one.');
-  const authHash = await hashAuthKey(f.authKey);
-  q(`INSERT INTO passwords (user_id, username, salt, kdf, auth_hash, wrapped_root) VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT (user_id) DO UPDATE SET username = excluded.username, salt = excluded.salt, kdf = excluded.kdf,
-       auth_hash = excluded.auth_hash, wrapped_root = excluded.wrapped_root, created_at = datetime('now')`)
-    .run(user.id, f.username, f.salt, f.kdf, authHash, f.wrappedRoot);
-  send(res, 200, { ok: true });
-});
-
+// Removing the password needs an account key to take its place (never leave passkeys on their own).
 route('DELETE', '/api/password', async ({ user, res }) => {
-  if (!q('SELECT 1 FROM passkeys WHERE user_id = ?').get(user.id))
-    throw new HttpError(409, "Your password is your only way to sign in. Add a passkey before removing it, or you'll lose your identity and every app's data.");
-  q('DELETE FROM passwords WHERE user_id = ?').run(user.id);
+  if (!q('SELECT 1 FROM account_keys WHERE user_id = ?').get(user.id))
+    throw new HttpError(409, "Switch to an account key before removing your password, or you could lose your identity and every app's data.");
+  if (q('DELETE FROM passwords WHERE user_id = ?').run(user.id).changes) count('remove:password');
   send(res, 200, { ok: true });
 });
 
-route('GET', '/api/passkeys', async ({ user, res }) => {
-  send(res, 200, q('SELECT id, created_at, last_used_at FROM passkeys WHERE user_id = ? ORDER BY id').all(user.id));
+// My ways to sign in, for the manage page.
+route('GET', '/api/methods', async ({ user, res }) => {
+  send(res, 200, {
+    accountKey: q('SELECT created_at, last_used_at FROM account_keys WHERE user_id = ?').get(user.id) || null,
+    password: q('SELECT username, created_at, last_used_at FROM passwords WHERE user_id = ?').get(user.id) || null,
+    passkeys: q('SELECT id, created_at, last_used_at FROM passkeys WHERE user_id = ? ORDER BY id').all(user.id),
+  });
+});
+
+// Everything the page needs to confirm it's the owner (proveOwner) and unlock the root secret with any of them.
+route('POST', '/api/proof/options', async ({ req, user, res }) => {
+  const ak = q('SELECT wrapped_root FROM account_keys WHERE user_id = ?').get(user.id);
+  const pw = q('SELECT username, salt, kdf, wrapped_root FROM passwords WHERE user_id = ?').get(user.id);
+  send(res, 200, {
+    challenge: newChallenge('proof', { userId: user.id }), rpId: rpIdOf(req),
+    passkeys: q('SELECT credential_id, wrapped_root FROM passkeys WHERE user_id = ?').all(user.id)
+      .map(p => ({ credentialId: p.credential_id, wrappedRoot: p.wrapped_root })),
+    accountKey: ak ? { wrappedRoot: ak.wrapped_root } : null,
+    password: pw ? { username: pw.username, salt: pw.salt, kdf: JSON.parse(pw.kdf), wrappedRoot: pw.wrapped_root } : null,
+  });
 });
 
 route('DELETE', '/api/passkeys/:id', async ({ user, params, res }) => {
-  if (signInMethods(user.id) <= 1) throw new HttpError(409, "That's your only way to sign in. Add another passkey or a password before removing it, or you'll lose your identity and every app's data.");
+  if (signInMethods(user.id) <= 1) throw new HttpError(409, "That's your only way to sign in. Add an account key before removing it, or you'll lose your identity and every app's data.");
   const r = q('DELETE FROM passkeys WHERE id = ? AND user_id = ?').run(params.id, user.id);
   if (!r.changes) throw new HttpError(404, 'Passkey not found');
   send(res, 200, { ok: true });
 });
+
+// The page reports a passkey that turned out not to do PRF (the browser can't tell in advance when a password
+// manager takes over the prompt), so we know how often that still happens. during: add | signin | unlock.
+route('POST', '/api/stats/prf-unsupported', async ({ req, body, res }) => {
+  limit(`stats:${clientIp(req)}`, 20);
+  const during = ['add', 'signin', 'unlock'].includes(body.during) ? body.during : 'other';
+  count(`prf-unsupported:${during}`);
+  send(res, 200, { ok: true });
+}, { auth: false });
 
 route('POST', '/api/logout', async ({ req, res }) => {
   const { sid } = parseCookies(req.headers.cookie);
@@ -332,7 +373,7 @@ route('POST', '/api/authorize', async ({ req, user, body, res }) => {
 });
 
 // ---------- deleting an identity ----------
-// Deleting an identity deletes it here (its passkeys, password, and sessions go with it) and then tells every app in
+// Deleting an identity deletes it here (its account key, passkeys, password, and sessions go with it) and then tells every app in
 // APPS, so each one erases its account for this identity: a POST of { token } to <app origin>/api/id/deleted, where
 // token is signed like a sign-in token ({ iss, sub, aud, iat, exp, jti }) but has no nonce and carries
 // events: { "6j0/v1/identity-deleted": {} }, so neither kind can stand in for the other. The app answers 2xx once it
@@ -342,26 +383,10 @@ route('POST', '/api/authorize', async ({ req, user, body, res }) => {
 const DELETED_EVENT = '6j0/v1/identity-deleted';
 const NOTICE_GIVE_UP_MS = 30 * 24 * 3600 * 1000, NOTICE_MAX_DELAY_MS = 12 * 3600 * 1000;
 
-// Deleting needs a fresh check that it's the owner, not just a session: a passkey assertion against a challenge from
-// /api/identity/delete/options ({ passkey: { credentialId, clientDataJSON, authenticatorData, signature } }), or the
-// password's auth key ({ authKey }, derived in the browser as for sign-in).
-route('POST', '/api/identity/delete/options', async ({ req, user, res }) => {
-  send(res, 200, { challenge: newChallenge('delete', { userId: user.id }), rpId: rpIdOf(req),
-    passkeys: q('SELECT credential_id FROM passkeys WHERE user_id = ?').all(user.id).map(p => p.credential_id) });
-});
-
+// Deleting needs a fresh check that it's the owner, not just a session: { proof }, as for proveOwner, with a passkey
+// assertion against a challenge from /api/proof/options, or the account key's or password's auth key.
 route('POST', '/api/identity/delete', async ({ req, user, body, res }) => {
-  if (body.passkey) {
-    const pk = q('SELECT * FROM passkeys WHERE credential_id = ? AND user_id = ?').get(String(body.passkey.credentialId || ''), user.id);
-    if (!pk) throw new HttpError(403, "That passkey isn't one of this identity's.");
-    const { data } = verifyAssertion(body.passkey, pk, webauthnCtx(req, 'delete'));
-    if (data.userId !== user.id) throw new HttpError(403, 'Passkey request was for a different identity');
-  } else if (body.authKey) {
-    const pw = q('SELECT * FROM passwords WHERE user_id = ?').get(user.id);
-    if (!pw) throw new HttpError(400, "This identity has no password. Confirm with a passkey.");
-    limit(`login-user:${pw.username}`, 10);
-    if (!await checkAuthKey(bytes64(body.authKey, 'auth key', 32), pw.auth_hash)) throw new HttpError(403, 'That password is wrong.');
-  } else throw new HttpError(400, 'Confirm with a passkey or your password.');
+  await proveOwner(req, user, body.proof);
   const now = Date.now(), iss = originOf(req);
   tx(() => {
     const add = q('INSERT INTO deletion_notices (app, sub, iss, next_at, created_at) VALUES (?, ?, ?, ?, ?)');

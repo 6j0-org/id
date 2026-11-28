@@ -9,7 +9,8 @@
   },
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "stats": "node stats.js"
   },
   "dependencies": {
     "@devopscoop/eat-the-pii": "git+https://gitlab.com/devopscoop/eat-the-pii.git#v0.2.0",

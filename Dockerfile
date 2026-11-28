@@ -8,7 +8,7 @@ COPY package.json package-lock.json .npmrc ./
 RUN apk add --no-cache --virtual .install-deps git \
  && npm ci --omit=dev --ignore-scripts \
  && apk del .install-deps
-COPY server.js db.js webauthn.js tokens.js ./
+COPY server.js db.js webauthn.js tokens.js stats.js ./
 COPY public ./public
 
 # The SQLite database (identities, passkey public keys, wrapped root secrets) and the token signing key live here;
