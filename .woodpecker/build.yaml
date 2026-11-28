@@ -50,6 +50,10 @@ steps:
     settings:
       repo: registry.gitlab.com/6j0-org/id
       platforms: linux/amd64
+      # The cluster's pod network has a 1450-byte MTU (VXLAN overhead), but the
+      # plugin's own dockerd defaults its bridge to 1500, so larger packets
+      # from build steps are silently dropped and downloads (apk, npm) hang.
+      mtu: 1450
       dry_run: true
     when:
       - evaluate: 'CI_PIPELINE_EVENT == "pull_request" || ((CI_PIPELINE_EVENT == "push" || CI_PIPELINE_EVENT == "manual") && CI_COMMIT_BRANCH != CI_REPO_DEFAULT_BRANCH)'
@@ -65,6 +69,10 @@ steps:
       registry: registry.gitlab.com
       repo: registry.gitlab.com/6j0-org/id
       platforms: linux/amd64
+      # The cluster's pod network has a 1450-byte MTU (VXLAN overhead), but the
+      # plugin's own dockerd defaults its bridge to 1500, so larger packets
+      # from build steps are silently dropped and downloads (apk, npm) hang.
+      mtu: 1450
       username: gitlab+deploy-token-17595476
       password:
         from_secret: registry_password
