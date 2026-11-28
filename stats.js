@@ -1,4 +1,4 @@
-// Which ways to sign in identities have and use, to decide when an old one can go. Run: npm run stats
+// Which ways to sign in IDs have and use, to decide when an old one can go. Run: npm run stats
 // (uses DB_PATH like the server). Only counts: nothing here names a person.
 import { db } from './db.js';
 
@@ -10,7 +10,7 @@ const table = (title, rows) => {
   for (const [k, v] of rows) console.log(`  ${String(k).padEnd(w)}  ${String(v).padStart(6)}`);
 };
 
-// Every identity, by the combination of ways it has.
+// Every ID, by the combination of ways it has.
 const combos = db.prepare(`
   SELECT EXISTS (SELECT 1 FROM account_keys a WHERE a.user_id = u.id) AS ak,
          EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id) AS pk,
@@ -19,20 +19,20 @@ const combos = db.prepare(`
   FROM users u GROUP BY ak, pk, pw ORDER BY n DESC`).all();
 const label = (r) => [r.ak && 'account key', r.pk && 'passkey', r.pw && 'password'].filter(Boolean).join(' + ') || 'nothing';
 const total = combos.reduce((s, r) => s + r.n, 0);
-table(`Identities by ways to sign in (${total} in all)`, combos.map(r => [label(r), r.n]));
+table(`IDs by ways to sign in (${total} in all)`, combos.map(r => [label(r), r.n]));
 
-// "Just start" identities whose account key isn't saved yet: how many, and how many look abandoned. The events below
+// "Just start" IDs whose account key isn't saved yet: how many, and how many look abandoned. The events below
 // say how many were started (create:unsaved), saved (save:account-key), and deleted unused (expire:unsaved).
 const unsaved = (where = '') => db.prepare(`SELECT COUNT(*) n FROM users WHERE saved_at IS NULL ${where}`).get().n;
-table('Unsaved identities', [
+table('Unsaved IDs', [
   ['all', unsaved()],
   ['not used for 30+ days', unsaved(`AND last_seen_at < datetime('now', '-30 days')`)],
 ]);
 
-// Identities that used each way in the window, from each way's last_used_at. A password still in use is someone
+// IDs that used each way in the window, from each way's last_used_at. A password still in use is someone
 // who hasn't switched yet; one unused for months can go with little harm.
 const used = (sql) => db.prepare(sql).get(`-${DAYS} days`).n;
-table(`Identities that used each way in the last ${DAYS} days`, [
+table(`IDs that used each way in the last ${DAYS} days`, [
   ['account key', used(`SELECT COUNT(*) n FROM account_keys WHERE last_used_at >= datetime('now', ?)`)],
   ['passkey', used(`SELECT COUNT(DISTINCT user_id) n FROM passkeys WHERE last_used_at >= datetime('now', ?)`)],
   ['password', used(`SELECT COUNT(*) n FROM passwords WHERE last_used_at >= datetime('now', ?)`)],

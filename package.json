@@ -2,7 +2,7 @@
   "name": "6j0-id",
   "version": "0.1.0",
   "private": true,
-  "description": "One anonymous passkey identity for every 6j0.org app, with a separate encryption key for each app.",
+  "description": "One anonymous ID for every 6j0.org app, with a separate encryption key for each app.",
   "type": "module",
   "engines": {
     "node": ">=24"

@@ -1,10 +1,10 @@
-// 6j0.org identity: one sign-in for every 6j0.org app, and a separate encryption key for each of them.
+// 6j0.org ID: one sign-in for every 6j0.org app, and a separate encryption key for each of them.
 //
-// Ways to sign in, each of which wraps the identity's random 256-bit *root secret* under a key only it can make. The
+// Ways to sign in, each of which wraps the ID's random 256-bit *root secret* under a key only it can make. The
 // server stores one wrapped copy per way and never sees the root secret.
-// - Account key (every new identity): a random secret this page generates, 26 Crockford base32 characters (130
+// - Account key (every new ID): a random secret this page generates, 26 Crockford base32 characters (130
 //   bits) plus 2 check characters, shown as 6J0-XXXX-…. It needs no username: HKDF turns it into a *lookup* (finds
-//   the identity), an *auth key* (proves it), and a key-encryption key that never leaves the browser. It's random,
+//   the ID), an *auth key* (proves it), and a key-encryption key that never leaves the browser. It's random,
 //   so no slow key derivation is needed, and nobody can guess it.
 // - Passkeys: each yields a secret via the WebAuthn PRF extension, which HKDF turns into a key-encryption key. PRF
 //   still fails with some passkey managers, so a passkey can only be added next to an account key (or password).
@@ -18,9 +18,9 @@ import { argon2idAsync } from '/lib/noble-hashes/argon2.js';
 import { usernamePii } from './pii.js';
 // - After sign-in the root secret is kept in IndexedDB as a non-extractable HKDF key, so later visits from apps sign
 //   in without another passkey prompt. Signing out here deletes it.
-// - "Just start" makes an identity the same way, but skips showing the account key: the page keeps the key itself in
-//   IndexedDB (see "unsaved identities" below) and signs in with it when the session runs out, until the person saves
-//   it. Until then, clearing this browser's data loses the identity.
+// - "Just start" makes an ID the same way, but skips showing the account key: the page keeps the key itself in
+//   IndexedDB (see "unsaved IDs" below) and signs in with it when the session runs out, until the person saves
+//   it. Until then, clearing this browser's data loses the ID.
 // - App key = HKDF(root, salt "6j0-id", info "6j0/v1/app/<app>"), 32 bytes. Every app gets a different key, and no
 //   app can compute another's: only this origin can use the passkey and the root secret.
 //
@@ -39,13 +39,13 @@ const subtle = crypto.subtle;
 // confirm it's you. Flip this, and PASSKEYS_ENABLED in server.js, to bring them back.
 const PASSKEYS_ENABLED = false;
 
-// Usernames (old identities only) never contain personal info. At sign-in, an invalid one that does (most often an
+// Usernames (old IDs only) never contain personal info. At sign-in, an invalid one that does (most often an
 // email address) gets a warning saying what usernamePii (./pii.js, shared with the server) found. Same as server.js.
 const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/i;
 const te = new TextEncoder();
 
 // What password managers save account keys under, so they autofill on the sign-in page like any login.
-const AK_USERNAME = '6j0.org account key';
+const AK_USERNAME ='6j0.org account key';
 
 class PrfUnsupportedError extends Error {
   constructor() { super("This browser or passkey manager can't create the encryption key 6j0.org needs."); }
@@ -172,7 +172,7 @@ async function parseAccountKey(input) {
   return body;
 }
 
-// HKDF into three unrelated values: lookup (finds the identity) and authKey (proves it), which go to the server, and
+// HKDF into three unrelated values: lookup (finds the ID) and authKey (proves it), which go to the server, and
 // kek, which wraps the root secret and never leaves the browser.
 async function accountKeyKeys(body) {
   const secret = te.encode(body);
@@ -238,7 +238,7 @@ async function clearRoot() {
   try { await idbDo('readwrite', s => s.delete('root')); } catch {}
 }
 
-// Unsaved identities: { guid, key } with the account key itself, the only copy there is, until the person saves it.
+// Unsaved IDs: { guid, key } with the account key itself, the only copy there is, until the person saves it.
 // Anything that can read this origin's storage can read it, but that already holds the root secret.
 async function loadUnsaved() {
   try { return (await idbDo('readonly', s => s.get('unsaved'))) || null; } catch { return null; }
@@ -265,12 +265,12 @@ async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 
-// ---------- identity flows ----------
+// ---------- ID flows ----------
 // Each resolves once done; cancelling a dialog or passkey prompt rejects with a NotAllowedError.
 
 async function createWithAccountKey() {
   const key = await generateAccountKey();
-  return showNewAccountKey(key, 'Create your identity', 'This is your account key. It’s how you sign in: there’s no username.',
+  return showNewAccountKey(key, 'Create your ID', 'This is your account key. It’s how you sign in: there’s no username.',
     async () => {
       const raw = crypto.getRandomValues(new Uint8Array(32));
       const res = await api('/api/account-key/register', { method: 'POST', body: { ...await accountKeyBody(key, raw), prf: await prfSupport() } });
@@ -279,8 +279,8 @@ async function createWithAccountKey() {
     });
 }
 
-// "Just start": make an identity without showing its account key, and keep the key here until it's saved (saveAccount).
-// The browser is asked to keep this site's storage (some ask the person), since losing it loses the identity.
+// "Just start": make an ID without showing its account key, and keep the key here until it's saved (saveId).
+// The browser is asked to keep this site's storage (some ask the person), since losing it loses the ID.
 async function createUnsaved() {
   const key = await generateAccountKey();
   const raw = crypto.getRandomValues(new Uint8Array(32));
@@ -291,17 +291,17 @@ async function createUnsaved() {
   return res.user;
 }
 
-// Show an unsaved identity's account key, and once the person has saved it, tell the server and forget it here.
-async function saveAccount(unsaved) {
-  return showNewAccountKey(unsaved.key, 'Save your account',
-    'This is your account key. It’s how you get back in to this identity and everything in every app, on another device or after this browser’s data is cleared. There’s no username.',
+// Show an unsaved ID's key, and once the person has saved it, tell the server and forget it here.
+async function saveId(unsaved) {
+  return showNewAccountKey(unsaved.key, 'Save your ID',
+    'This is your account key. It’s how you get back in to this ID and everything in every app, on another device or after this browser’s data is cleared. There’s no username.',
     async () => {
       await api('/api/account-key/saved', { method: 'POST' });
       await clearUnsaved();
     });
 }
 
-// stored: the key came from this page's storage (an unsaved identity), not from the person, who may not have it.
+// stored: the key came from this page's storage (an unsaved ID), not from the person, who may not have it.
 async function signInWithAccountKey(input, { stored = false } = {}) {
   const { lookup, authKey, kek } = await accountKeyKeys(await parseAccountKey(input));
   const res = await api('/api/account-key/login', { method: 'POST', body: { lookup, authKey, prf: await prfSupport(), stored } });
@@ -329,7 +329,7 @@ async function signIn() {
   return res.user;
 }
 
-// Old identities: sign in, then (until they have one) ask to switch to an account key. "Not now" still signs in.
+// Old IDs: sign in, then (until they have one) ask to switch to an account key. "Not now" still signs in.
 async function signInWithPassword(name, password) {
   const { salt, kdf } = await api('/api/password/prelogin', { method: 'POST', body: { username: name } });
   const { authKey, kek } = await passwordKeys(password, salt, kdf);
@@ -343,7 +343,7 @@ async function signInWithPassword(name, password) {
   return res.user;
 }
 
-// Show a new account key for raw's identity and save it on the server (adding one, or replacing the old one), with
+// Show a new account key for raw's ID and save it on the server (adding one, or replacing the old one), with
 // proof that it's the owner. hasPassword offers to remove the old username + password at the same time.
 async function switchToAccountKey(raw, proof, hasPassword, replacing = false) {
   const key = await generateAccountKey();
@@ -363,7 +363,7 @@ async function switchToAccountKey(raw, proof, hasPassword, replacing = false) {
 // passkey can sign but not do PRF. The caller zeroes raw.
 async function confirmOwner(message, { needRoot = true } = {}) {
   const o = await api('/api/proof/options', { method: 'POST' });
-  // An unsaved identity's key is right here, and the person doesn't have it to type in.
+  // An unsaved ID's key is right here, and the person doesn't have it to type in.
   const unsaved = await loadUnsaved();
   if (o.accountKey && unsaved?.guid === root?.guid) {
     const { authKey, kek } = await accountKeyKeys(await parseAccountKey(unsaved.key));
@@ -390,7 +390,7 @@ async function confirmOwner(message, { needRoot = true } = {}) {
   if (how === 'accountKey') return askAccountKey('Confirm it’s you', message, async (input) => {
     const { authKey, kek } = await accountKeyKeys(await parseAccountKey(input));
     let raw;
-    try { raw = await openBytes(kek, o.accountKey.wrappedRoot); } catch { throw new AccountKeyError('That isn’t this identity’s account key.'); }
+    try { raw = await openBytes(kek, o.accountKey.wrappedRoot); } catch { throw new AccountKeyError('That isn’t the key for this ID.'); }
     return { proof: { accountKey: { authKey } }, raw };
   });
   if (how === 'password') return askPassword('Confirm it’s you', message, o.password.username, async (password) => {
@@ -399,11 +399,11 @@ async function confirmOwner(message, { needRoot = true } = {}) {
     try { raw = await openBytes(kek, o.password.wrappedRoot); } catch { throw new Error('That password is wrong.'); }
     return { proof: { password: { authKey } }, raw };
   });
-  throw new Error('This identity has no way to sign in.');
+  throw new Error('This ID has no way to sign in.');
 }
 
 async function addPasskey() {
-  const { proof, raw } = await confirmOwner('Unlock your identity before adding a passkey.');
+  const { proof, raw } = await confirmOwner('Unlock your ID before adding a passkey.');
   try {
     const opts = await api('/api/passkey/add/options', { method: 'POST' });
     await nextStep('Confirmed. Now create the new passkey: on this device, your phone (scan the QR code), or a security key. It must support PRF: some password managers, including Bitwarden, don’t yet.', 'Create new passkey');
@@ -414,15 +414,15 @@ async function addPasskey() {
 
 // Add an account key (from a password or passkeys), or replace the current one.
 async function setAccountKey(methods) {
-  const { proof, raw } = await confirmOwner(methods.accountKey ? 'Confirm it’s you before replacing your account key.' : 'Unlock your identity to make its account key.');
+  const { proof, raw } = await confirmOwner(methods.accountKey ? 'Confirm it’s you before replacing your account key.' : 'Unlock your ID to make its account key.');
   try { await switchToAccountKey(raw, proof, Boolean(methods.password), Boolean(methods.accountKey)); }
   finally { raw.fill(0); }
 }
 
-async function deleteIdentity() {
-  const { proof, raw } = await confirmOwner('To delete your identity, confirm it’s you. This can’t be undone.', { needRoot: false });
+async function deleteId() {
+  const { proof, raw } = await confirmOwner('To delete your ID, confirm it’s you. This can’t be undone.', { needRoot: false });
   raw?.fill(0);
-  return api('/api/identity/delete', { method: 'POST', body: { proof } });
+  return api('/api/id/delete', { method: 'POST', body: { proof } });
 }
 
 // Send the signed-in browser back to the app with a token and that app's key, encrypted to the app page.
@@ -447,8 +447,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<'
 const hostOf = (origin) => { try { return new URL(origin).host; } catch { return origin; } };
 // "a", "a and b", "a, b, and c"
 const listOf = (xs) => xs.length < 3 ? xs.join(' and ') : `${xs.slice(0, -1).join(', ')}, and ${xs.at(-1)}`;
-// Apps link here as /#delete to send people straight to "Delete your identity" (after signing in, if need be), and as
-// /#save to save an unsaved identity's account key (the token's saved claim is false).
+// Apps link here as /#delete to send people straight to "Delete your ID" (after signing in, if need be), and as
+// /#save to save an unsaved ID's key (the token's saved claim is false).
 const WANT_DELETE = location.hash === '#delete';
 const WANT_SAVE = location.hash === '#save';
 
@@ -470,7 +470,7 @@ function showError(el, e) {
 function errorText(e) {
   if (e instanceof PrfUnsupportedError) return e.message;
   if (e?.name === 'NotAllowedError') return 'Passkey request was cancelled or timed out.';
-  if (e?.name === 'InvalidStateError') return 'That device already has a passkey for this identity.';
+  if (e?.name === 'InvalidStateError') return 'That device already has a passkey for this ID.';
   return e?.message || 'Something went wrong';
 }
 
@@ -533,7 +533,7 @@ function choose(title, message, options) {
 
 // Shown above every button that runs Argon2id (passwordKeys), which can take many seconds on slow devices.
 const SLOW_KEYS_NOTE = `<div class="notice warn">This can take a while (up to a minute on slower devices) because this
-  page is generating the keys that secure your account. Keep this page open.</div>`;
+  page is generating the keys that secure your ID. Keep this page open.</div>`;
 
 // Ask for an existing password; resolves with check(password). The username field helps password managers.
 function askPassword(title, message, name, check) {
@@ -567,7 +567,7 @@ function showNewAccountKey(key, title, message, save, { hasPassword = false, can
     <output class="akey" aria-label="Your account key">${esc(key)}</output>
     <button type="button" class="btn ghost small" data-act="download">Save as a file</button>
     <div class="notice warn"><b>Save it now, in a password manager or somewhere only you can get to.</b> It’s the only
-      way into your identity${PASSKEYS_ENABLED ? ' unless you add a passkey' : ''}, and nobody can reset it. Anyone who has it can sign in as you, so
+      way into your ID${PASSKEYS_ENABLED ? ' unless you add a passkey' : ''}, and nobody can reset it. Anyone who has it can sign in as you, so
       never type it anywhere but this page, and never give it to anyone: 6j0.org will never ask for it.</div>
     <label class="field">Type the last 4 characters of your saved key, to check you have it
       <input name="confirm" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="4" required></label>
@@ -579,7 +579,7 @@ function showNewAccountKey(key, title, message, save, { hasPassword = false, can
     }, { cancelLabel });
   const sheet = document.body.lastElementChild;
   sheet.querySelector('[data-act=download]').onclick = () => {
-    const text = `6j0.org account key\n\n${key}\n\nCreated ${new Date().toISOString().slice(0, 10)}. This key signs in to your 6j0.org identity: \
+    const text = `6j0.org account key\n\n${key}\n\nCreated ${new Date().toISOString().slice(0, 10)}. This key signs in to your 6j0.org ID: \
 anyone who has it can sign in as you. Keep it somewhere only you can get to, and only ever enter it at ${location.origin}.\n`;
     const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text], { type: 'text/plain' })), download: '6j0-account-key.txt' });
     a.click();
@@ -601,6 +601,31 @@ function wireNoPii(input, skip) {
   });
 }
 
+// Keep the form's button disabled until its account key field holds a valid key (right length, no typo), so a
+// mistyped key never reaches the server. A full-length key with a typo says so in err. parseAccountKey is async, so
+// a result is used only if the field hasn't changed while it ran.
+function wireAccountKeyCheck(form, err) {
+  const go = form.querySelector('button'), field = form.password;
+  let shown = '';
+  const check = async () => {
+    const value = field.value;
+    let problem = null;
+    try { await parseAccountKey(value); } catch (e) { problem = e; }
+    if (value !== field.value || form.dataset.busy) return;
+    go.disabled = Boolean(problem);
+    // Only a typo is worth saying while typing: an incomplete key is just not finished yet.
+    const typo = problem && value.replace(/[^0-9a-z]/gi, '').length >= AK_BODY + 2 ? problem.message : '';
+    if (typo) err.textContent = typo;
+    else if (shown && err.textContent === shown) err.textContent = '';
+    shown = typo;
+  };
+  form.addEventListener('input', check);
+  // Password managers don't always send an input event when they autofill.
+  form.addEventListener('change', check);
+  form.addEventListener('focusin', check);
+  check();
+}
+
 function readRequest(apps) {
   if (location.pathname !== '/authorize') return null;
   const p = new URLSearchParams(location.search);
@@ -612,34 +637,28 @@ function readRequest(apps) {
 }
 
 // support: what the browser says about PRF (prfSupport). Passkey sign-in is hidden when it says no (or passkeys are off). lost: this
-// browser had an unsaved identity that it can't get back in to.
+// browser had an unsaved ID that it can't get back in to.
 function viewSignIn(request, support, { lost = false } = {}) {
   const to = request && !request.error ? ` to continue to <b>${esc(hostOf(request.origin))}</b>` : '';
   app.innerHTML = `
     <h1>6j0.org</h1>
-    <p class="lead">One anonymous identity for every 6j0.org app. Sign in${to}.</p>
-    ${lost ? `<div class="notice warn"><b>The identity this browser started is gone.</b> Its account key was never saved,
-      and this browser no longer has it (its data was cleared, or the identity went unused and was deleted). Nobody
+    <p class="lead">One anonymous ID for every 6j0.org app. Sign in${to}.</p>
+    ${lost ? `<div class="notice warn"><b>The ID this browser started is gone.</b> Its account key was never saved,
+      and this browser no longer has it (its data was cleared, or the ID went unused and was deleted). Nobody
       can get it back. Start again, and save your account key this time.</div>` : ''}
     <form class="stack" id="akSignIn">
       ${accountKeyFields()}
       <div class="error" role="alert" id="akErr"></div>
-      <button class="btn">Sign in</button>
+      <button class="btn" disabled>Sign in</button>
     </form>
     ${!PASSKEYS_ENABLED || support === false ? '' : `<button class="btn ghost" data-act="signin">Sign in with a passkey</button>
       <div class="error" role="alert" id="passkeyErr"></div>`}
-    <button class="btn ghost" data-act="create">Create an identity</button>
-    <button class="btn ghost" data-act="start">Just start, and save your account later</button>
-    <p class="note">“Just start” skips the account key for now. Until you save it, your identity lives only in this
-      browser: clear its data or lose this device, and it’s gone, with everything in every app.</p>
-    <div class="notice"><b>No names, email, or phone number.</b> Your identity is a random ID, and you sign in with
-      an <b>account key</b> that this page makes for you.${PASSKEYS_ENABLED ? ' Add a passkey later for one-tap sign-in.' : ''} Each app gets its
-      own encryption key, and no app can read another’s data.<br><br>
-      Nobody can reset your account key. Keep it in a password manager.</div>
+    <button class="btn ghost" data-act="create">Create an ID</button>
+    <button class="btn ghost" data-act="start">I’m not doing this right now, just let me in with a temporary ID so I can see what this is and I’ll save it later if I feel like it’s worthwhile.</button>
     <details>
       <summary>Sign in with a username and password</summary>
       <form class="stack" id="pwSignIn">
-        <p class="note">For older identities. After signing in, you’ll be asked to switch to an account key.</p>
+        <p class="note">For older IDs. After signing in, you’ll be asked to switch to an account key.</p>
         <label class="field">Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
         <label class="field">Password<input type="password" name="password" autocomplete="current-password" required></label>
         <div class="error" role="alert" id="pwErr"></div>
@@ -654,17 +673,24 @@ function viewSignIn(request, support, { lost = false } = {}) {
     errs.forEach(el => { el.textContent = ''; });
     try { await fn(); await afterSignIn(request); } catch (e) { if (e?.name !== 'NotAllowedError' || err.id === 'passkeyErr') showError(err, e); }
   };
+  // While it runs, the button is disabled and form.dataset.busy is set. After, an input event re-runs any check
+  // that decides whether the button is enabled.
   const busy = (form, label, fn) => (e) => {
     e.preventDefault();
     const go = form.querySelector('button');
-    go.disabled = true; go.textContent = 'Signing in…';
-    fn().finally(() => { go.disabled = false; go.textContent = label; });
+    if (go.disabled) return;
+    go.disabled = true; go.textContent = 'Signing in…'; form.dataset.busy = '1';
+    fn().finally(() => {
+      go.disabled = false; go.textContent = label; delete form.dataset.busy;
+      form.dispatchEvent(new Event('input'));
+    });
   };
   app.querySelector('[data-act=signin]')?.addEventListener('click', run(app.querySelector('#passkeyErr'), signIn));
   app.querySelector('[data-act=create]').onclick = run(app.querySelector('#akErr'), createWithAccountKey);
   app.querySelector('[data-act=start]').onclick = run(app.querySelector('#akErr'), createUnsaved);
   const ak = app.querySelector('#akSignIn');
   ak.onsubmit = busy(ak, 'Sign in', run(app.querySelector('#akErr'), () => signInWithAccountKey(ak.password.value)));
+  wireAccountKeyCheck(ak, app.querySelector('#akErr'));
   const pw = app.querySelector('#pwSignIn');
   wireNoPii(pw.username, (v) => USERNAME_RE.test(v.trim()));
   pw.onsubmit = busy(pw, 'Sign in with password', run(app.querySelector('#pwErr'), () => signInWithPassword(pw.username.value.trim().toLowerCase(), pw.password.value)));
@@ -676,17 +702,17 @@ async function viewManage(me, apps, notice = '') {
   const unsaved = me.saved ? null : await loadUnsaved();
   const fmt = (iso) => iso ? new Date(iso.replace(' ', 'T') + 'Z').toLocaleDateString() : 'never';
   const canAddPasskey = PASSKEYS_ENABLED && (ak || pw) && me.saved && prfSupported !== false;
-  // The one thing to do next, if any: save an unsaved identity, then off passwords, then a fallback for passkeys, then
+  // The one thing to do next, if any: save an unsaved ID, then off passwords, then a fallback for passkeys, then
   // (optionally) a passkey.
   const next = !me.saved
-    ? `<div class="notice warn"><b>You haven’t saved your account.</b> This identity lives only in this browser. If you
+    ? `<div class="notice warn"><b>You haven’t saved your ID.</b> This ID lives only in this browser. If you
         clear its data or lose this device, you lose it, and everything in every 6j0.org app, for good.${me.unsavedTtlDays
-        ? ` Unsaved identities that go unused for ${me.unsavedTtlDays} days are deleted.` : ''}</div>
+        ? ` Unsaved IDs that go unused for ${me.unsavedTtlDays} days are deleted.` : ''}</div>
        ${unsaved?.guid === me.guid ? '<button class="btn" data-act="save">Save my account key</button>'
         : '<p class="note">This browser doesn’t have its account key. Save it from the browser where you started.</p>'}`
     : pw && !ak
     ? `<div class="notice warn"><b>Usernames and passwords are going away.</b> Switch to an account key: it can’t be
-        guessed, and there’s no username to remember. Your identity and data stay the same.</div>
+        guessed, and there’s no username to remember. Your ID and data stay the same.</div>
        <button class="btn" data-act="setak">Switch to an account key</button>`
     : !ak && !pw
     ? `<div class="notice warn"><b>Add an account key.</b> Some passkeys stop being able to unlock your data when you
@@ -699,7 +725,7 @@ async function viewManage(me, apps, notice = '') {
     : '';
   app.innerHTML = `
     <h1>6j0.org</h1>
-    <p class="lead">Signed in as anonymous identity <code>${esc(me.guid.slice(0, 8))}</code>.</p>
+    <p class="lead">Signed in as anonymous ID <code>${esc(me.guid.slice(0, 8))}</code>.</p>
     ${notice ? `<div class="notice">${esc(notice)}</div>` : ''}
     ${next}
     <h2>Apps</h2>
@@ -723,15 +749,15 @@ async function viewManage(me, apps, notice = '') {
     <div class="error" role="alert"></div>
     <button class="btn danger" data-act="logout">Sign out of 6j0.org</button>
     <p class="note">Signing out here stops apps from signing you in automatically. Apps you're already signed in to stay signed in until you sign out of them.</p>
-    <h2 id="delete">Delete your identity</h2>
-    <div class="notice warn"><b>Deleting your identity deletes all of your accounts on 6j0.org services</b>${Object.keys(apps).length
-      ? ` (${esc(listOf(Object.entries(apps).map(([name, origin]) => `${name} at ${hostOf(origin)}`)))})` : ''}, and
-      everything in them. Each app is told to erase your account right away. There's no recovery: every way you
+    <h2 id="delete">Delete your ID</h2>
+    <div class="notice warn"><b>Deleting your ID deletes everything you have in every 6j0.org app</b>${Object.keys(apps).length
+      ? ` (${esc(listOf(Object.entries(apps).map(([name, origin]) => `${name} at ${hostOf(origin)}`)))})` : ''}.
+      Each app is told to erase your data right away. There's no recovery: every way you
       have to sign in stops working, and nobody, including the developers, can bring anything back.</div>
     <div class="stack" id="deleteBox">
       <p class="note">To confirm, you'll prove it's you again.</p>
       <div class="error" role="alert"></div>
-      <button class="btn danger" data-act="delete">Delete my identity</button>
+      <button class="btn danger" data-act="delete">Delete my ID</button>
     </div>`;
   const err = app.querySelector('.error');
   const act = (fn, done) => async () => {
@@ -740,8 +766,8 @@ async function viewManage(me, apps, notice = '') {
   };
   app.querySelector('[data-act=add]')?.addEventListener('click', act(addPasskey, 'Passkey added.'));
   const save = app.querySelector('[data-act=save]');
-  const saveIt = act(async () => { await saveAccount(unsaved); me = await api('/api/me'); },
-    `Account saved. Sign in with your account key on any device${PASSKEYS_ENABLED ? ', and add a passkey for one-tap sign-in' : ''}.`);
+  const saveIt = act(async () => { await saveId(unsaved); me = await api('/api/me'); },
+    `ID saved. Sign in with your account key on any device${PASSKEYS_ENABLED ? ', and add a passkey for one-tap sign-in' : ''}.`);
   save?.addEventListener('click', saveIt);
   app.querySelectorAll('[data-act=setak]').forEach(b => b.onclick = act(() => setAccountKey(m),
     ak ? 'Account key replaced. The old one no longer works.' : 'Account key added. Sign in with it from now on.'));
@@ -755,24 +781,24 @@ async function viewManage(me, apps, notice = '') {
   go.onclick = async () => {
     const dErr = delBox.querySelector('.error');
     dErr.textContent = '';
-    // An unsaved identity confirms with the key stored here, without a prompt, so ask first.
-    if (!me.saved && !confirm('Delete this identity, and your accounts and everything in them in every 6j0.org app? This can’t be undone.')) return;
+    // An unsaved ID confirms with the key stored here, without a prompt, so ask first.
+    if (!me.saved && !confirm('Delete this ID, and everything in it in every 6j0.org app? This can’t be undone.')) return;
     go.disabled = true; go.textContent = 'Deleting…';
     try {
-      await deleteIdentity();
+      await deleteId();
       await clearRoot();
       await clearUnsaved();
-      viewMessage('Identity deleted', 'Your identity is gone, and every 6j0.org app has been told to erase your account in it. If an app is down right now, it gets the message when it\'s back.');
+      viewMessage('ID deleted', 'Your ID is gone, and every 6j0.org app has been told to erase your data. If an app is down right now, it gets the message when it\'s back.');
     } catch (e) {
       if (e?.name !== 'NotAllowedError') showError(dErr, e);
-      go.disabled = false; go.textContent = 'Delete my identity';
+      go.disabled = false; go.textContent = 'Delete my ID';
     }
   };
   if (WANT_DELETE && !viewManage.scrolled) { viewManage.scrolled = true; app.querySelector('#delete').scrollIntoView(); go.focus(); }
   if (WANT_SAVE && save && !viewManage.saveOpened) { viewManage.saveOpened = true; saveIt(); }
   app.querySelector('[data-act=logout]').onclick = async () => {
-    // Signing out forgets the stored account key, the only way back in to an unsaved identity.
-    if (!me.saved && !confirm('You haven’t saved your account key. If you sign out, you lose this identity and everything in every 6j0.org app, for good. Sign out anyway?')) return;
+    // Signing out forgets the stored account key, the only way back in to an unsaved ID.
+    if (!me.saved && !confirm('You haven’t saved your account key. If you sign out, you lose this ID and everything in every 6j0.org app, for good. Sign out anyway?')) return;
     try { await api('/api/logout', { method: 'POST' }); } catch {}
     await clearRoot();
     await clearUnsaved();
@@ -781,7 +807,7 @@ async function viewManage(me, apps, notice = '') {
 }
 
 function viewMessage(title, text) {
-  app.innerHTML = `<h1>6j0.org</h1><h2>${esc(title)}</h2><p class="lead">${esc(text)}</p><a class="btn ghost" href="/">Manage your identity</a>`;
+  app.innerHTML = `<h1>6j0.org</h1><h2>${esc(title)}</h2><p class="lead">${esc(text)}</p><a class="btn ghost" href="/">Manage your ID</a>`;
 }
 
 let appsCache = {};
@@ -806,8 +832,8 @@ async function boot() {
   try { me = await api('/api/me'); } catch {}
   // Signed in here and this browser still holds the root secret: no passkey prompt needed.
   if (me && await loadRoot(me.guid)) return afterSignIn(request);
-  // An unsaved identity started in this browser: sign back in with its stored key (the session ran out, or the
-  // root secret went missing). If the server doesn't know the key any more, the identity was deleted.
+  // An unsaved ID started in this browser: sign back in with its stored key (the session ran out, or the
+  // root secret went missing). If the server doesn't know the key any more, the ID was deleted.
   const unsaved = await loadUnsaved();
   if (unsaved) {
     try {
@@ -820,7 +846,7 @@ async function boot() {
       return viewSignIn(request, prfSupported, { lost: true });
     }
   }
-  // Signed in to an unsaved identity, but this browser lost both its root secret and its key.
+  // Signed in to an unsaved ID, but this browser lost both its root secret and its key.
   viewSignIn(request, prfSupported, { lost: Boolean(me && !me.saved) });
 }
 

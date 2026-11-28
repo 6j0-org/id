@@ -28,11 +28,11 @@ const APPS = Object.fromEntries(String(process.env.APPS || '').split(',').map(s 
 }));
 if (!Object.keys(APPS).length) console.warn('APPS is empty: no app can sign in. Example: APPS=bored=http://localhost:3000');
 
-// Unsaved identities ("Just start") that nobody has used for this many days are deleted, and apps are told, like any
-// deleted identity. 0 keeps them forever. Apps re-run sign-in more often than this for unsaved identities (the token's
+// Unsaved IDs ("Just start") that nobody has used for this many days are deleted, and apps are told, like any
+// deleted ID. 0 keeps them forever. Apps re-run sign-in more often than this for unsaved IDs (the token's
 // saved claim says which), and each sign-in counts as use.
 const UNSAVED_TTL_DAYS = Number(process.env.UNSAVED_TTL_DAYS ?? 90);
-if (!Number.isInteger(UNSAVED_TTL_DAYS) || UNSAVED_TTL_DAYS < 0) throw new Error('UNSAVED_TTL_DAYS must be a whole number of days, or 0 to keep unsaved identities forever');
+if (!Number.isInteger(UNSAVED_TTL_DAYS) || UNSAVED_TTL_DAYS < 0) throw new Error('UNSAVED_TTL_DAYS must be a whole number of days, or 0 to keep unsaved IDs forever');
 
 // Adding passkeys is off until PRF works in the passkey managers people use (a passkey without it can't unlock
 // anything). Existing passkeys still sign in, confirm it's the owner, and can be removed. Same as PASSKEYS_ENABLED in
@@ -70,7 +70,7 @@ function send(res, status, body, headers = {}) {
 
 const secureFlag = () => (String(process.env.ORIGIN || '').startsWith('https:') ? '; Secure' : '');
 
-// Record that an identity was used (at most once an hour), so unsaved ones in use aren't deleted.
+// Record that an ID was used (at most once an hour), so unsaved ones in use aren't deleted.
 const seen = (userId) => q(`UPDATE users SET last_seen_at = datetime('now')
   WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < datetime('now', '-1 hour'))`).run(userId);
 
@@ -171,44 +171,44 @@ const hasFallback = (userId) => Boolean(q('SELECT 1 FROM account_keys WHERE user
   || q('SELECT 1 FROM passwords WHERE user_id = ?').get(userId));
 
 // Anonymous daily counts, for deciding when an old method can go (stats.js). Never anything that names a person.
-const count = (event) => q(`INSERT INTO daily_counts (day, event, n) VALUES (date('now'), ?, 1)
+const count =(event) => q(`INSERT INTO daily_counts (day, event, n) VALUES (date('now'), ?, 1)
   ON CONFLICT (day, event) DO UPDATE SET n = n + 1`).run(event);
 // What the browser said about PRF at an account key or password sign-in (getClientCapabilities): true, false, or
 // null when it can't tell. It's what passkeys would get on that browser, before any password manager steps in.
 const countPrf = (v) => count(`prf-capable:${v === true ? 'yes' : v === false ? 'no' : 'unknown'}`);
 
-// A fresh check that it's the owner, not just a session, for anything that adds a way in or deletes the identity.
+// A fresh check that it's the owner, not just a session, for anything that adds a way in or deletes the ID.
 // proof is one of { passkey: <assertion against a challenge from /api/proof/options> }, { accountKey: { authKey } },
 // or { password: { authKey } }, derived in the browser as for sign-in.
 async function proveOwner(req, user, proof) {
   if (proof?.passkey) {
     const pk = q('SELECT * FROM passkeys WHERE credential_id = ? AND user_id = ?').get(String(proof.passkey.credentialId || ''), user.id);
-    if (!pk) throw new HttpError(403, "That passkey isn't one of this identity's.");
+    if (!pk) throw new HttpError(403, "That passkey isn't one of this ID's.");
     const { signCount, data } = verifyAssertion(proof.passkey, pk, webauthnCtx(req, 'proof'));
-    if (data.userId !== user.id) throw new HttpError(403, 'Passkey request was for a different identity');
+    if (data.userId !== user.id) throw new HttpError(403, 'Passkey request was for a different ID');
     q(`UPDATE passkeys SET sign_count = ?, last_used_at = datetime('now') WHERE id = ?`).run(signCount, pk.id);
   } else if (proof?.accountKey) {
     limit(`proof:${user.id}`, 10);
     const ak = q('SELECT * FROM account_keys WHERE user_id = ?').get(user.id);
-    if (!ak) throw new HttpError(400, 'This identity has no account key.');
-    if (!sameHash(sha256(bytes64(proof.accountKey.authKey, 'auth key', 32)), ak.auth_hash)) throw new HttpError(403, "That isn't this identity's account key.");
+    if (!ak) throw new HttpError(400, 'This ID has no account key.');
+    if (!sameHash(sha256(bytes64(proof.accountKey.authKey, 'auth key', 32)), ak.auth_hash)) throw new HttpError(403, "That isn't the key for this ID.");
   } else if (proof?.password) {
     const pw = q('SELECT * FROM passwords WHERE user_id = ?').get(user.id);
-    if (!pw) throw new HttpError(400, 'This identity has no password.');
+    if (!pw) throw new HttpError(400, 'This ID has no password.');
     limit(`login-user:${pw.username}`, 10);
     if (!await checkAuthKey(bytes64(proof.password.authKey, 'auth key', 32), pw.auth_hash)) throw new HttpError(403, 'That password is wrong.');
   } else throw new HttpError(400, "Confirm it's you first.");
 }
 
-// saved: false for an identity made with "Just start" whose account key hasn't been saved yet (see markSaved).
+// saved: false for an ID made with "Just start" whose account key hasn't been saved yet (see markSaved).
 const publicUser = (u) => ({ guid: u.guid, saved: Boolean(u.saved_at), ...(u.saved_at ? {} : { unsavedTtlDays: UNSAVED_TTL_DAYS }) });
-// An unsaved identity's account key is only in the browser that made it. It counts as saved once the person goes
+// An unsaved ID's key is only in the browser that made it. It counts as saved once the person goes
 // through the save screen, replaces the key, or types it in to sign in (which shows they have it).
 const markSaved = (userId) => {
   if (q(`UPDATE users SET saved_at = datetime('now') WHERE id = ? AND saved_at IS NULL`).run(userId).changes) count('save:account-key');
 };
 const isSaved = (userId) => Boolean(q('SELECT saved_at FROM users WHERE id = ?').get(userId)?.saved_at);
-const userEntity = (guid) => ({ id: Buffer.from(guid).toString('base64url'), name: `6j0.org ${guid.slice(0, 8)}`, displayName: '6j0.org identity' });
+const userEntity = (guid) => ({ id: Buffer.from(guid).toString('base64url'), name: `6j0.org ${guid.slice(0, 8)}`, displayName: '6j0.org ID' });
 const webauthnCtx = (req, kind) => ({ origin: originOf(req), rpId: rpIdOf(req), kind });
 
 // ---------- routes ----------
@@ -221,7 +221,7 @@ const route = (method, pattern, handler, { auth = true } = {}) => {
   routes.push({ method, re, keys, handler, auth });
 };
 
-// Create an identity with an account key: the browser generates the key and a random root secret, and sends lookup,
+// Create an ID with an account key: the browser generates the key and a random root secret, and sends lookup,
 // authKey, and the root secret wrapped under the account key's wrapping key. unsaved: true is "Just start": the
 // person hasn't seen the key yet, and the browser keeps it until they save it.
 route('POST', '/api/account-key/register', async ({ req, body, res }) => {
@@ -239,13 +239,13 @@ route('POST', '/api/account-key/register', async ({ req, body, res }) => {
   send(res, 200, { user: publicUser(q('SELECT * FROM users WHERE id = ?').get(userId)) }, newSession(userId));
 }, { auth: false });
 
-// stored: true when the page signs in with an unsaved identity's key from its own storage, not one the person typed
+// stored: true when the page signs in with an unsaved ID's key from its own storage, not one the person typed
 // (which shows they've saved it).
 route('POST', '/api/account-key/login', async ({ req, body, res }) => {
   limit(`login-ip:${clientIp(req)}`, 50);
   const lookupHash = sha256(bytes64(body.lookup, 'lookup', 32)), authHash = sha256(bytes64(body.authKey, 'auth key', 32));
   const ak = q('SELECT * FROM account_keys WHERE lookup_hash = ?').get(lookupHash);
-  if (!ak || !sameHash(authHash, ak.auth_hash)) throw new HttpError(401, "That account key doesn't belong to any identity. Was it replaced, or the identity deleted?");
+  if (!ak || !sameHash(authHash, ak.auth_hash)) throw new HttpError(401, "That account key doesn't belong to any ID. Was it replaced, or the ID deleted?");
   const stored = body.stored === true;
   if (!stored) q(`UPDATE account_keys SET last_used_at = datetime('now') WHERE id = ?`).run(ak.id);
   count(stored ? 'signin:unsaved' : 'signin:account-key');
@@ -269,7 +269,7 @@ route('PUT', '/api/account-key', async ({ req, user, body, res }) => {
   send(res, 200, { ok: true });
 });
 
-// "Just start": the person saved their identity's account key (the page showed it and had them type its last 4
+// "Just start": the person saved their account key (the page showed it and had them type its last 4
 // characters back), so the page can forget it.
 route('POST', '/api/account-key/saved', async ({ user, res }) => {
   markSaved(user.id);
@@ -282,7 +282,7 @@ route('POST', '/api/passkey/login/options', async ({ req, res }) => {
 
 route('POST', '/api/passkey/login/verify', async ({ req, body, res }) => {
   const pk = q('SELECT * FROM passkeys WHERE credential_id = ?').get(String(body.credentialId || ''));
-  if (!pk) throw new HttpError(401, "This passkey isn't registered with 6j0.org. Was the identity deleted?");
+  if (!pk) throw new HttpError(401, "This passkey isn't registered with 6j0.org. Was the ID deleted?");
   const { signCount } = verifyAssertion(body, pk, webauthnCtx(req, 'login'));
   const user = q('SELECT * FROM users WHERE id = ?').get(pk.user_id);
   if (body.userHandle && Buffer.from(body.userHandle, 'base64url').toString() !== user.guid) throw new HttpError(401, 'Passkey user mismatch');
@@ -292,7 +292,7 @@ route('POST', '/api/passkey/login/verify', async ({ req, body, res }) => {
 }, { auth: false });
 
 // Add a passkey: the browser unlocks the root secret (which proves it's the owner), then wraps it for the new passkey.
-// There's no way to create an identity with only a passkey (see hasFallback).
+// There's no way to create an ID with only a passkey (see hasFallback).
 route('POST', '/api/passkey/add/options', async ({ req, user, res }) => {
   if (!PASSKEYS_ENABLED) throw new HttpError(403, 'Adding passkeys is turned off for now. Sign in with your account key.');
   if (!hasFallback(user.id)) throw new HttpError(409, 'Add an account key first, so a passkey that stops working can’t lock you out.');
@@ -308,7 +308,7 @@ route('POST', '/api/passkey/add/options', async ({ req, user, res }) => {
 route('POST', '/api/passkey/add/verify', async ({ req, user, body, res }) => {
   if (!PASSKEYS_ENABLED) throw new HttpError(403, 'Adding passkeys is turned off for now. Sign in with your account key.');
   const reg = verifyRegistration(body, webauthnCtx(req, 'add'));
-  if (reg.data.userId !== user.id) throw new HttpError(403, 'Passkey request was for a different identity');
+  if (reg.data.userId !== user.id) throw new HttpError(403, 'Passkey request was for a different ID');
   await proveOwner(req, user, body.proof);
   if (!hasFallback(user.id)) throw new HttpError(409, 'Add an account key first, so a passkey that stops working can’t lock you out.');
   if (!isSaved(user.id)) throw new HttpError(409, 'Save your account key first, so a passkey that stops working can’t lock you out.');
@@ -327,7 +327,7 @@ route('POST', '/api/password/prelogin', async ({ req, body, res }) => {
 }, { auth: false });
 
 // Step 2: check authKey. Unknown username and wrong password get the same answer. accountKey says whether the
-// identity has one yet, so the page knows to offer the switch.
+// ID has one yet, so the page knows to offer the switch.
 route('POST', '/api/password/login', async ({ req, body, res }) => {
   const name = username(body.username);
   limit(`login-ip:${clientIp(req)}`, 50);
@@ -347,7 +347,7 @@ route('POST', '/api/password/login', async ({ req, body, res }) => {
 // Removing the password needs an account key to take its place (never leave passkeys on their own).
 route('DELETE', '/api/password', async ({ user, res }) => {
   if (!q('SELECT 1 FROM account_keys WHERE user_id = ?').get(user.id))
-    throw new HttpError(409, "Switch to an account key before removing your password, or you could lose your identity and every app's data.");
+    throw new HttpError(409, "Switch to an account key before removing your password, or you could lose your ID and every app's data.");
   if (q('DELETE FROM passwords WHERE user_id = ?').run(user.id).changes) count('remove:password');
   send(res, 200, { ok: true });
 });
@@ -375,7 +375,7 @@ route('POST', '/api/proof/options', async ({ req, user, res }) => {
 });
 
 route('DELETE', '/api/passkeys/:id', async ({ user, params, res }) => {
-  if (signInMethods(user.id) <= 1) throw new HttpError(409, "That's your only way to sign in. Add an account key before removing it, or you'll lose your identity and every app's data.");
+  if (signInMethods(user.id) <= 1) throw new HttpError(409, "That's your only way to sign in. Add an account key before removing it, or you'll lose your ID and every app's data.");
   const r = q('DELETE FROM passkeys WHERE id = ? AND user_id = ?').run(params.id, user.id);
   if (!r.changes) throw new HttpError(404, 'Passkey not found');
   send(res, 200, { ok: true });
@@ -408,34 +408,35 @@ route('POST', '/api/authorize', async ({ req, user, body, res }) => {
   if (!Object.hasOwn(APPS, app)) throw new HttpError(400, `Unknown app "${app}"`);
   const nonce = String(body.nonce || '');
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(nonce)) throw new HttpError(400, 'Bad nonce');
-  // saved: false means the identity can still be lost with this browser's data: apps show a warning that links to
+  // saved: false means the ID can still be lost with this browser's data: apps show a warning that links to
   // <ID_ORIGIN>/#save.
   const token = signToken({ iss: originOf(req), sub: user.guid, aud: app, nonce, saved: Boolean(user.saved_at) });
   send(res, 200, { token, origin: APPS[app] });
 });
 
-// ---------- deleting an identity ----------
-// Deleting an identity deletes it here (its account key, passkeys, password, and sessions go with it) and then tells every app in
-// APPS, so each one erases its account for this identity: a POST of { token } to <app origin>/api/id/deleted, where
+// ---------- deleting an ID ----------
+// Deleting an ID deletes it here (its account key, passkeys, password, and sessions go with it) and then tells every app in
+// APPS, so each one erases its own data for this person: a POST of { token } to <app origin>/api/id/deleted, where
 // token is signed like a sign-in token ({ iss, sub, aud, iat, exp, jti }) but has no nonce and carries
 // events: { "6j0/v1/identity-deleted": {} }, so neither kind can stand in for the other. The app answers 2xx once it
-// has erased the account (or never had one). Notices are kept in deletion_notices and retried with backoff (a minute,
-// doubling, at most 12 hours apart) for 30 days, then dropped with a log line naming the app and identity, so its
-// operator can erase it by hand. Apps added to APPS later never hear about it; they never had the account.
+// has erased that data (or never had any). Notices are kept in deletion_notices and retried with backoff (a minute,
+// doubling, at most 12 hours apart) for 30 days, then dropped with a log line naming the app and ID, so its
+// operator can erase it by hand. Apps added to APPS later never hear about it; they never had any data for it.
+// The event name predates calling these IDs. Apps check for it, so it stays.
 const DELETED_EVENT = '6j0/v1/identity-deleted';
 const NOTICE_GIVE_UP_MS = 30 * 24 * 3600 * 1000, NOTICE_MAX_DELAY_MS = 12 * 3600 * 1000;
 
 // Deleting needs a fresh check that it's the owner, not just a session: { proof }, as for proveOwner, with a passkey
 // assertion against a challenge from /api/proof/options, or the account key's or password's auth key.
-route('POST', '/api/identity/delete', async ({ req, user, body, res }) => {
+route('POST', '/api/id/delete', async ({ req, user, body, res }) => {
   await proveOwner(req, user, body.proof);
-  deleteIdentity(user, originOf(req));
+  deleteId(user, originOf(req));
   sendNotices().catch(e => console.error('deletion notices', e));
   send(res, 200, { ok: true }, { 'Set-Cookie': `sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag()}` });
 });
 
-// Delete the identity (its ways in and sessions go with it) and queue a notice for every app.
-function deleteIdentity(user, iss) {
+// Delete the ID (its ways in and sessions go with it) and queue a notice for every app.
+function deleteId(user, iss) {
   const now = Date.now();
   tx(() => {
     const add = q('INSERT INTO deletion_notices (app, sub, iss, next_at, created_at) VALUES (?, ?, ?, ?, ?)');
@@ -444,15 +445,15 @@ function deleteIdentity(user, iss) {
   });
 }
 
-// Unsaved identities nobody has used for UNSAVED_TTL_DAYS: their browser data is most likely gone, and with it the
+// Unsaved IDs nobody has used for UNSAVED_TTL_DAYS: their browser data is most likely gone, and with it the
 // only copy of the account key, so nobody can ever sign in to them again. Delete them like any other, so apps erase
-// the accounts too. The notices need this server's origin, so this only runs when ORIGIN is set.
+// their data too. The notices need this server's origin, so this only runs when ORIGIN is set.
 function expireUnsaved() {
   if (!UNSAVED_TTL_DAYS || !process.env.ORIGIN) return;
   const stale = q(`SELECT id, guid FROM users WHERE saved_at IS NULL AND last_seen_at < datetime('now', ?)`).all(`-${UNSAVED_TTL_DAYS} days`);
-  for (const user of stale) { deleteIdentity(user, process.env.ORIGIN); count('expire:unsaved'); }
+  for (const user of stale) { deleteId(user, process.env.ORIGIN); count('expire:unsaved'); }
   if (stale.length) {
-    console.log(`Deleted ${stale.length} unsaved identit${stale.length === 1 ? 'y' : 'ies'} unused for ${UNSAVED_TTL_DAYS} days`);
+    console.log(`Deleted ${stale.length} unsaved ID${stale.length === 1 ? '' : 's'} unused for ${UNSAVED_TTL_DAYS} days`);
     sendNotices().catch(e => console.error('deletion notices', e));
   }
 }
@@ -479,7 +480,7 @@ async function sendNotices() {
       if (ok) q('DELETE FROM deletion_notices WHERE id = ?').run(n.id);
       else if (Date.now() - n.created_at > NOTICE_GIVE_UP_MS) {
         q('DELETE FROM deletion_notices WHERE id = ?').run(n.id);
-        console.error(`Gave up telling ${n.app} that identity ${n.sub} was deleted. Erase its account there by hand.`);
+        console.error(`Gave up telling ${n.app} that ID ${n.sub} was deleted. Erase its data there by hand.`);
       } else {
         q('UPDATE deletion_notices SET attempts = attempts + 1, next_at = ? WHERE id = ?')
           .run(Date.now() + Math.min(60_000 * 2 ** n.attempts, NOTICE_MAX_DELAY_MS), n.id);
@@ -490,9 +491,9 @@ async function sendNotices() {
 setInterval(() => sendNotices().catch(e => console.error('deletion notices', e)), 60_000).unref();
 sendNotices().catch(e => console.error('deletion notices', e));
 
-if (UNSAVED_TTL_DAYS && !process.env.ORIGIN) console.warn('ORIGIN is unset, so unused unsaved identities are never deleted (UNSAVED_TTL_DAYS).');
-setInterval(() => { try { expireUnsaved(); } catch (e) { console.error('expiring unsaved identities', e); } }, 3600_000).unref();
-try { expireUnsaved(); } catch (e) { console.error('expiring unsaved identities', e); }
+if (UNSAVED_TTL_DAYS && !process.env.ORIGIN) console.warn('ORIGIN is unset, so unused unsaved IDs are never deleted (UNSAVED_TTL_DAYS).');
+setInterval(() => { try { expireUnsaved(); } catch (e) { console.error('expiring unsaved IDs', e); } }, 3600_000).unref();
+try { expireUnsaved(); } catch (e) { console.error('expiring unsaved IDs', e); }
 
 route('GET', '/.well-known/jwks.json', async ({ res }) => {
   res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300', 'Access-Control-Allow-Origin': '*' });
@@ -518,7 +519,7 @@ STATIC['/lib/eat-the-pii.js'] = new URL(import.meta.resolve('@devopscoop/eat-the
 STATIC['/lib/libphonenumber-min.js'] = new URL('bundle/libphonenumber-min.js', import.meta.resolve('libphonenumber-js/package.json'));
 const MIME = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8' };
 
-// This page holds every identity's root secret while it's open: same-origin scripts only, no framing. The one
+// This page holds every ID's root secret while it's open: same-origin scripts only, no framing. The one
 // inline script, the import map in index.html, is allowed by its hash, worked out from the file itself.
 const IMPORT_MAP = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8').match(/<script type="importmap">([\s\S]*?)<\/script>/)[1];
 const CSP = `default-src 'self'; script-src 'self' 'sha256-${createHash('sha256').update(IMPORT_MAP).digest('base64')}'; ` +
@@ -561,4 +562,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(`6j0.org identity → http://localhost:${PORT} (apps: ${Object.keys(APPS).join(', ') || 'none'})`));
+server.listen(PORT, () => console.log(`6j0.org ID → http://localhost:${PORT} (apps: ${Object.keys(APPS).join(', ') || 'none'})`));

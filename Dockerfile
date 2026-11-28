@@ -1,4 +1,4 @@
-# 6j0.org identity server: Node (>= 24, for the built-in node:sqlite), the npm packages pinned in package-lock.json,
+# 6j0.org ID server: Node (>= 24, for the built-in node:sqlite), the npm packages pinned in package-lock.json,
 # and the app's own files.
 FROM node:24-alpine
 
@@ -11,8 +11,8 @@ RUN apk add --no-cache --virtual .install-deps git \
 COPY server.js db.js webauthn.js tokens.js stats.js ./
 COPY public ./public
 
-# The SQLite database (identities, passkey public keys, wrapped root secrets) and the token signing key live here;
-# mount a volume to keep them. Losing the volume loses every identity, and with it every app's encrypted data.
+# The SQLite database (IDs, passkey public keys, wrapped root secrets) and the token signing key live here;
+# mount a volume to keep them. Losing the volume loses every ID, and with it every app's encrypted data.
 RUN mkdir -p /data && chown node:node /data
 VOLUME /data
 

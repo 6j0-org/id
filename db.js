@@ -6,8 +6,8 @@ db.exec(`
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 
--- An identity has no name or email: just a random GUID, authenticated by an account key, passkeys, and (for older
--- identities) one username + password.
+-- An ID has no name or email: just a random GUID, authenticated by an account key, passkeys, and (for older
+-- IDs) one username + password.
 -- It is the "sub" every 6j0.org app sees for this person. Migrations below add saved_at and last_seen_at.
 CREATE TABLE IF NOT EXISTS users (
   id         INTEGER PRIMARY KEY,
@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- One row per passkey. wrapped_root is the identity's random root secret, encrypted in the browser with a key derived
+-- One row per passkey. wrapped_root is the ID's random root secret, encrypted in the browser with a key derived
 -- from this passkey's PRF output (see public/id.js). The server never sees the root secret or any app key.
 CREATE TABLE IF NOT EXISTS passkeys (
   id            INTEGER PRIMARY KEY,
@@ -29,9 +29,9 @@ CREATE TABLE IF NOT EXISTS passkeys (
   last_used_at  TEXT
 );
 
--- At most one account key per identity: a random 130-bit secret the page generates (see public/id.js), which signs in
+-- At most one account key per ID: a random 130-bit secret the page generates (see public/id.js), which signs in
 -- without a username. The browser derives three unrelated values from it with HKDF and sends only two: lookup, which
--- finds the identity, and auth_key, which proves it. The server stores their SHA-256 (the key is random, so no slow
+-- finds the ID, and auth_key, which proves it. The server stores their SHA-256 (the key is random, so no slow
 -- hash is needed). wrapped_root is the root secret wrapped under the third value, which never leaves the browser.
 CREATE TABLE IF NOT EXISTS account_keys (
   id           INTEGER PRIMARY KEY,
@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS account_keys (
 );
 
 -- Being retired in favor of account keys: existing ones still sign in, but new ones can't be made.
--- At most one username + password per identity, for people whose passkey manager can't do PRF (see public/id.js).
+-- At most one username + password per ID, for people whose passkey manager can't do PRF (see public/id.js).
 -- The browser never sends the password: it runs Argon2id(password, salt, kdf) itself and sends only auth_key, a
 -- separate HKDF output. auth_hash is scrypt(auth_key). wrapped_root is the root secret wrapped under another HKDF
 -- output of the same Argon2id result, which never leaves the browser. Usernames are private: only used to sign in.
@@ -66,8 +66,8 @@ CREATE TABLE IF NOT EXISTS meta (
   value TEXT NOT NULL
 );
 
--- Apps still to be told that an identity was deleted ("Deleting an identity" in server.js): one row per app, removed
--- once the app confirms, or after 30 days of trying. Until then, this is the only place a deleted identity's GUID
+-- Apps still to be told that an ID was deleted ("Deleting an ID" in server.js): one row per app, removed
+-- once the app confirms, or after 30 days of trying. Until then, this is the only place a deleted ID's GUID
 -- stays. iss is this server's origin at the time, for the signed notice.
 CREATE TABLE IF NOT EXISTS deletion_notices (
   id         INTEGER PRIMARY KEY,
@@ -100,9 +100,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 // old one, so both run the same steps. To change the schema, append a migration here (never edit or reorder one that
 // has shipped). Each runs once, in its own transaction, and PRAGMA user_version records how many have run.
 const MIGRATIONS = [
-  // 1: unsaved identities ("Just start"). saved_at is when the person saved the account key (NULL until then);
-  // last_seen_at is when the identity last signed in or was used, so unsaved ones nobody uses can be deleted.
-  // Every identity from before this was made with a saved key or password, so it counts as saved.
+  // 1: unsaved IDs ("Just start"). saved_at is when the person saved the account key (NULL until then);
+  // last_seen_at is when the ID last signed in or was used, so unsaved ones nobody uses can be deleted.
+  // Every ID from before this was made with a saved key or password, so it counts as saved.
   `ALTER TABLE users ADD COLUMN saved_at TEXT;
    ALTER TABLE users ADD COLUMN last_seen_at TEXT;
    UPDATE users SET saved_at = created_at, last_seen_at = created_at;`,
