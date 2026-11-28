@@ -34,6 +34,11 @@ if (!Object.keys(APPS).length) console.warn('APPS is empty: no app can sign in. 
 const UNSAVED_TTL_DAYS = Number(process.env.UNSAVED_TTL_DAYS ?? 90);
 if (!Number.isInteger(UNSAVED_TTL_DAYS) || UNSAVED_TTL_DAYS < 0) throw new Error('UNSAVED_TTL_DAYS must be a whole number of days, or 0 to keep unsaved identities forever');
 
+// Adding passkeys is off until PRF works in the passkey managers people use (a passkey without it can't unlock
+// anything). Existing passkeys still sign in, confirm it's the owner, and can be removed. Same as PASSKEYS_ENABLED in
+// public/id.js, which hides passkey sign-in and the "Add a passkey" button.
+const PASSKEYS_ENABLED = false;
+
 // ---------- helpers ----------
 
 class HttpError extends Error {
@@ -289,6 +294,7 @@ route('POST', '/api/passkey/login/verify', async ({ req, body, res }) => {
 // Add a passkey: the browser unlocks the root secret (which proves it's the owner), then wraps it for the new passkey.
 // There's no way to create an identity with only a passkey (see hasFallback).
 route('POST', '/api/passkey/add/options', async ({ req, user, res }) => {
+  if (!PASSKEYS_ENABLED) throw new HttpError(403, 'Adding passkeys is turned off for now. Sign in with your account key.');
   if (!hasFallback(user.id)) throw new HttpError(409, 'Add an account key first, so a passkey that stops working can’t lock you out.');
   if (!isSaved(user.id)) throw new HttpError(409, 'Save your account key first, so a passkey that stops working can’t lock you out.');
   send(res, 200, {
@@ -300,6 +306,7 @@ route('POST', '/api/passkey/add/options', async ({ req, user, res }) => {
 });
 
 route('POST', '/api/passkey/add/verify', async ({ req, user, body, res }) => {
+  if (!PASSKEYS_ENABLED) throw new HttpError(403, 'Adding passkeys is turned off for now. Sign in with your account key.');
   const reg = verifyRegistration(body, webauthnCtx(req, 'add'));
   if (reg.data.userId !== user.id) throw new HttpError(403, 'Passkey request was for a different identity');
   await proveOwner(req, user, body.proof);

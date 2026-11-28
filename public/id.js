@@ -34,6 +34,11 @@ import { usernamePii } from './pii.js';
 
 const subtle = crypto.subtle;
 
+// Passkey sign-in and adding passkeys are hidden until PRF works in the passkey managers people use (a passkey without
+// it can't unlock anything). Existing passkeys still show on the manage page, where they can be removed or used to
+// confirm it's you. Flip this, and PASSKEYS_ENABLED in server.js, to bring them back.
+const PASSKEYS_ENABLED = false;
+
 // Usernames (old identities only) never contain personal info. At sign-in, an invalid one that does (most often an
 // email address) gets a warning saying what usernamePii (./pii.js, shared with the server) found. Same as server.js.
 const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/i;
@@ -562,7 +567,7 @@ function showNewAccountKey(key, title, message, save, { hasPassword = false, can
     <output class="akey" aria-label="Your account key">${esc(key)}</output>
     <button type="button" class="btn ghost small" data-act="download">Save as a file</button>
     <div class="notice warn"><b>Save it now, in a password manager or somewhere only you can get to.</b> It’s the only
-      way into your identity unless you add a passkey, and nobody can reset it. Anyone who has it can sign in as you, so
+      way into your identity${PASSKEYS_ENABLED ? ' unless you add a passkey' : ''}, and nobody can reset it. Anyone who has it can sign in as you, so
       never type it anywhere but this page, and never give it to anyone: 6j0.org will never ask for it.</div>
     <label class="field">Type the last 4 characters of your saved key, to check you have it
       <input name="confirm" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="4" required></label>
@@ -606,7 +611,7 @@ function readRequest(apps) {
   return { ...req, origin: apps[req.app] };
 }
 
-// support: what the browser says about PRF (prfSupport). Passkey sign-in is hidden only when it says no. lost: this
+// support: what the browser says about PRF (prfSupport). Passkey sign-in is hidden when it says no (or passkeys are off). lost: this
 // browser had an unsaved identity that it can't get back in to.
 function viewSignIn(request, support, { lost = false } = {}) {
   const to = request && !request.error ? ` to continue to <b>${esc(hostOf(request.origin))}</b>` : '';
@@ -621,14 +626,14 @@ function viewSignIn(request, support, { lost = false } = {}) {
       <div class="error" role="alert" id="akErr"></div>
       <button class="btn">Sign in</button>
     </form>
-    ${support === false ? '' : `<button class="btn ghost" data-act="signin">Sign in with a passkey</button>
+    ${!PASSKEYS_ENABLED || support === false ? '' : `<button class="btn ghost" data-act="signin">Sign in with a passkey</button>
       <div class="error" role="alert" id="passkeyErr"></div>`}
     <button class="btn ghost" data-act="create">Create an identity</button>
     <button class="btn ghost" data-act="start">Just start, and save your account later</button>
     <p class="note">“Just start” skips the account key for now. Until you save it, your identity lives only in this
       browser: clear its data or lose this device, and it’s gone, with everything in every app.</p>
     <div class="notice"><b>No names, email, or phone number.</b> Your identity is a random ID, and you sign in with
-      an <b>account key</b> that this page makes for you. Add a passkey later for one-tap sign-in. Each app gets its
+      an <b>account key</b> that this page makes for you.${PASSKEYS_ENABLED ? ' Add a passkey later for one-tap sign-in.' : ''} Each app gets its
       own encryption key, and no app can read another’s data.<br><br>
       Nobody can reset your account key. Keep it in a password manager.</div>
     <details>
@@ -670,7 +675,7 @@ async function viewManage(me, apps, notice = '') {
   const { accountKey: ak, password: pw, passkeys } = m;
   const unsaved = me.saved ? null : await loadUnsaved();
   const fmt = (iso) => iso ? new Date(iso.replace(' ', 'T') + 'Z').toLocaleDateString() : 'never';
-  const canAddPasskey = (ak || pw) && me.saved && prfSupported !== false;
+  const canAddPasskey = PASSKEYS_ENABLED && (ak || pw) && me.saved && prfSupported !== false;
   // The one thing to do next, if any: save an unsaved identity, then off passwords, then a fallback for passkeys, then
   // (optionally) a passkey.
   const next = !me.saved
@@ -713,7 +718,7 @@ async function viewManage(me, apps, notice = '') {
         ${ak ? `<button class="btn danger small" data-act="rmpw" aria-label="Remove username and password">Remove</button>` : ''}</div>` : ''}
     </div>
     ${canAddPasskey ? `<button class="btn ghost" data-act="add">${passkeys.length ? 'Add another passkey' : 'Add a passkey'}</button>` : ''}
-    <p class="note">Your account key is your backup: keep it even if you use a passkey. If someone else might have
+    <p class="note">${PASSKEYS_ENABLED ? 'Your account key is your backup: keep it even if you use a passkey.' : 'Keep your account key in a password manager.'} If someone else might have
       seen it, replace it.</p>
     <div class="error" role="alert"></div>
     <button class="btn danger" data-act="logout">Sign out of 6j0.org</button>
@@ -736,7 +741,7 @@ async function viewManage(me, apps, notice = '') {
   app.querySelector('[data-act=add]')?.addEventListener('click', act(addPasskey, 'Passkey added.'));
   const save = app.querySelector('[data-act=save]');
   const saveIt = act(async () => { await saveAccount(unsaved); me = await api('/api/me'); },
-    'Account saved. Sign in with your account key on any device, and add a passkey for one-tap sign-in.');
+    `Account saved. Sign in with your account key on any device${PASSKEYS_ENABLED ? ', and add a passkey for one-tap sign-in' : ''}.`);
   save?.addEventListener('click', saveIt);
   app.querySelectorAll('[data-act=setak]').forEach(b => b.onclick = act(() => setAccountKey(m),
     ak ? 'Account key replaced. The old one no longer works.' : 'Account key added. Sign in with it from now on.'));

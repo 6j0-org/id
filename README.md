@@ -91,11 +91,12 @@ The bored repo is the reference implementation: `idtoken.js` (server), `finishId
 | Way | Status | |
 |---|---|---|
 | **Account key** | Every new identity | A random secret the page generates, like `6J0-3P2C-9YF1-3CYC-TCXV-N7G7-P1KE-SN4H`: 26 Crockford base32 characters (130 bits) and 2 check characters that catch typos. No username: the key finds the identity and proves it. Password managers save it under the username "6j0.org account key", and the page offers it as a file. Before it's saved, the person types its last 4 characters back. It can be replaced from the manage page (the old one stops working). |
-| **Passkey** | Optional, next to an account key | One-tap sign-in when the passkey manager does PRF. PRF still fails with some (Bitwarden, for one), and a passkey without it can sign but can't unlock anything, so the server won't add a passkey to an identity without an account key or password to fall back on, and there's no way to create an identity with only a passkey. |
+| **Passkey** | Turned off for now | Passkey sign-in and adding passkeys are off (`PASSKEYS_ENABLED` in `public/id.js` and `server.js`) until PRF works in the passkey managers people use. Existing passkeys still show on the manage page, where they can be removed or used to confirm it's you. When on: optional, next to an account key. One-tap sign-in when the passkey manager does PRF. PRF still fails with some (Bitwarden, for one), and a passkey without it can sign but can't unlock anything, so the server won't add a passkey to an identity without an account key or password to fall back on, and there's no way to create an identity with only a passkey. |
 | **Username + password** | Retiring | Existing ones still sign in, but new ones can't be made or changed. After each password sign-in, until the identity has an account key, the page asks to switch, with "Remove my old username and password" checked; "Not now" still signs in. The manage page keeps asking. A password can only be removed once there's an account key. |
 
-The plan is to move people from **username + password** to **account key + passkey**, and later, once PRF works in
-the passkey managers people actually use, to **passkeys on their own**. That last step is a policy change in
+The plan is to move people from **username + password** to **account key** (and, once passkeys are back on,
+**account key + passkey**), and later, once PRF works in the passkey managers people actually use, to **passkeys on
+their own**. That last step is a policy change in
 `hasFallback` (`server.js`) and the manage page, not a new design.
 
 Adding any way in (an account key, a replacement one, or a passkey) and deleting the identity need a fresh check that
@@ -213,6 +214,8 @@ derivation), so it can go along with passwords. `server.js` serves six of its fi
   per-username limit also lets anyone lock a username out for 15 minutes (another reason passwords are going).
 - [ ] **P1: Retire passwords.** Watch `npm run stats`. When few identities still have one, warn on the manage page
   with a date, then turn off password sign-in and drop Argon2id, `@noble/hashes`, eat-the-pii, and libphonenumber-js.
+- [ ] **P2: Turn passkeys back on** (`PASSKEYS_ENABLED` in `public/id.js` and `server.js`) once PRF works in the
+  passkey managers people use, after the recheck below.
 - [ ] **P2: Let passkeys stand alone** once PRF is common in the passkey managers people use (see
   [Who uses what](#who-uses-what)): relax `hasFallback` in `server.js` and the manage page's nudges.
 - [ ] **P2: Removing an account key or passkey doesn't need a fresh check,** only a session. It can't lock the owner
