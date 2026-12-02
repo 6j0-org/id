@@ -568,7 +568,7 @@ function showNewAccountKey(key, title, message, save, { hasPassword = false, can
     <button type="button" class="btn ghost small" data-act="download">Save as a file</button>
     <div class="notice warn"><b>Save it now, in a password manager or somewhere only you can get to.</b> It’s the only
       way into your ID${PASSKEYS_ENABLED ? ' unless you add a passkey' : ''}, and nobody can reset it. Anyone who has it can sign in as you, so
-      never type it anywhere but this page, and never give it to anyone: 6j0.org will never ask for it.</div>
+      never type it anywhere but this page, and never give it to anyone.</div>
     <label class="field">Type the last 4 characters of your saved key, to check you have it
       <input name="confirm" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="4" required></label>
     ${hasPassword ? `<label class="check"><input type="checkbox" name="removePassword" checked>
@@ -639,10 +639,10 @@ function readRequest(apps) {
 // support: what the browser says about PRF (prfSupport). Passkey sign-in is hidden when it says no (or passkeys are off). lost: this
 // browser had an unsaved ID that it can't get back in to.
 function viewSignIn(request, support, { lost = false } = {}) {
-  const to = request && !request.error ? ` to continue to <b>${esc(hostOf(request.origin))}</b>` : '';
+  const to = request && !request.error ? ` Sign in to continue to <b>${esc(hostOf(request.origin))}</b>.` : '';
   app.innerHTML = `
-    <h1>6j0.org</h1>
-    <p class="lead">One anonymous ID for every 6j0.org app. Sign in${to}.</p>
+    <h1 class="logo" aria-label="6j0.org"><span>6j0.</span><span class="flip" aria-hidden="true">6jo</span></h1>
+    <p class="lead">One anonymous ID for every 6j0.org app.${to}</p>
     ${lost ? `<div class="notice warn"><b>The ID this browser started is gone.</b> Its account key was never saved,
       and this browser no longer has it (its data was cleared, or the ID went unused and was deleted). Nobody
       can get it back. Start again, and save your account key this time.</div>` : ''}
@@ -651,10 +651,6 @@ function viewSignIn(request, support, { lost = false } = {}) {
       <div class="error" role="alert" id="akErr"></div>
       <button class="btn" disabled>Sign in</button>
     </form>
-    ${!PASSKEYS_ENABLED || support === false ? '' : `<button class="btn ghost" data-act="signin">Sign in with a passkey</button>
-      <div class="error" role="alert" id="passkeyErr"></div>`}
-    <button class="btn ghost" data-act="create">Create an ID</button>
-    <button class="btn ghost" data-act="start">Just look around (temporary ID, save it later)</button>
     <details>
       <summary>Sign in with a username and password</summary>
       <form class="stack" id="pwSignIn">
@@ -665,7 +661,14 @@ function viewSignIn(request, support, { lost = false } = {}) {
         ${SLOW_KEYS_NOTE}
         <button class="btn">Sign in with password</button>
       </form>
-    </details>`;
+    </details>
+    ${!PASSKEYS_ENABLED || support === false ? '' : `<div class="or">or</div>
+      <button class="btn ghost" data-act="signin">Sign in with a passkey</button>
+      <div class="error" role="alert" id="passkeyErr"></div>`}
+    <div class="or">or</div>
+    <button class="btn ghost" data-act="create">Create an ID</button>
+    <div class="or">or</div>
+    <button class="btn ghost" data-act="start">Just look around (temporary ID, save it later)</button>`;
   const errs = [...app.querySelectorAll('.error')];
   // Run a sign-in; errors go in `err`. A cancelled dialog or passkey prompt shows nothing, except for the passkey
   // button itself, where "cancelled or timed out" is worth saying.
@@ -724,7 +727,7 @@ async function viewManage(me, apps, notice = '') {
     ? `<div class="notice">Add a passkey to sign in with one tap. Keep your account key as a backup.</div>`
     : '';
   app.innerHTML = `
-    <h1>6j0.org</h1>
+    <h1 class="logo" aria-label="6j0.org"><span>6j0.</span><span class="flip" aria-hidden="true">6jo</span></h1>
     <p class="lead">Signed in as anonymous ID <code>${esc(me.guid.slice(0, 8))}</code>.</p>
     ${notice ? `<div class="notice">${esc(notice)}</div>` : ''}
     ${next}
@@ -807,7 +810,7 @@ async function viewManage(me, apps, notice = '') {
 }
 
 function viewMessage(title, text) {
-  app.innerHTML = `<h1>6j0.org</h1><h2>${esc(title)}</h2><p class="lead">${esc(text)}</p><a class="btn ghost" href="/">Manage your ID</a>`;
+  app.innerHTML = `<h1 class="logo" aria-label="6j0.org"><span>6j0.</span><span class="flip" aria-hidden="true">6jo</span></h1><h2>${esc(title)}</h2><p class="lead">${esc(text)}</p><a class="btn ghost" href="/">Manage your ID</a>`;
 }
 
 let appsCache = {};
