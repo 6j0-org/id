@@ -122,7 +122,7 @@ next to `add:passkey` and `signin:passkey`, and `prf-capable:no` is rare.
 
 ## Just start (unsaved IDs)
 
-The "I'm not doing this right now, just let me in with a temporary ID…" button on the sign-in page makes an ID with one click and goes straight
+The "Just look around (temporary ID, save it later)" button on the sign-in page makes an ID with one click and goes straight
 back to the app. It's made like any other, with an account key, but the person doesn't see the key yet: the page
 keeps it in IndexedDB (next to the root secret) and signs in with it whenever the session has run out. Until the
 person saves it, the ID lives only in that browser.

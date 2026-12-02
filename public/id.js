@@ -654,7 +654,7 @@ function viewSignIn(request, support, { lost = false } = {}) {
     ${!PASSKEYS_ENABLED || support === false ? '' : `<button class="btn ghost" data-act="signin">Sign in with a passkey</button>
       <div class="error" role="alert" id="passkeyErr"></div>`}
     <button class="btn ghost" data-act="create">Create an ID</button>
-    <button class="btn ghost" data-act="start">I’m not doing this right now, just let me in with a temporary ID so I can see what this is and I’ll save it later if I feel like it’s worthwhile.</button>
+    <button class="btn ghost" data-act="start">Just look around (temporary ID, save it later)</button>
     <details>
       <summary>Sign in with a username and password</summary>
       <form class="stack" id="pwSignIn">
