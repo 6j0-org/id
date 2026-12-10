@@ -15,6 +15,6 @@
   "dependencies": {
     "@devopscoop/eat-the-pii": "git+https://gitlab.com/devopscoop/eat-the-pii.git#v0.2.0",
     "@noble/hashes": "2.4.0",
-    "libphonenumber-js": "1.13.17"
+    "libphonenumber-js": "1.13.18"
   }
 }
